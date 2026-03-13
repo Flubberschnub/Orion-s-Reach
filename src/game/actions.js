@@ -39,14 +39,15 @@ export function upgradeSelectedStar(state, starId, field) {
 export function buildGate(state, starId) {
   const star = getStar(state, starId);
   const human = getPlayer(state, HUMAN_PLAYER_ID);
+  const cost = gateCost(human);
   if (star.ownerId !== HUMAN_PLAYER_ID || star.gate) {
     return;
   }
-  if (human.credits < gateCost(star)) {
+  if (human.credits < cost) {
     showToast("You need more credits for a warp gate.");
     return;
   }
-  human.credits -= gateCost(star);
+  human.credits -= cost;
   star.gate = true;
   state.messages.unshift(makeMessage(state.clockHours, "Warp gate completed at " + star.name + "."));
 }

@@ -573,8 +573,8 @@ function aiSpend(state, ai) {
 
   for (let index = 0; index < stars.length; index += 1) {
     const star = stars[index];
-    if (ai.credits >= gateCost(star) && !star.gate && star.industry >= 2 && randomFromState(state) > 0.64) {
-      ai.credits -= gateCost(star);
+    if (ai.credits >= gateCost(ai) && !star.gate && star.industry >= 2 && randomFromState(state) > 0.64) {
+      ai.credits -= gateCost(ai);
       star.gate = true;
     }
     if (canUpgradeStar(ai, star, "industry") && ai.credits >= upgradeCost(star, "industry", ai)) {
@@ -635,9 +635,9 @@ function chooseAiTarget(state, aiId, originId) {
     }
     let score = 0;
     if (target.ownerId === null) {
-      score += 24 - target.ships * 1.5;
+      score += 24 + target.naturalResources * 0.7 - target.ships * 1.5;
     } else if (target.ownerId !== aiId && isHostile(state, aiId, target.ownerId)) {
-      score += 14 + target.industry * 3 + target.economy * 2 - target.ships * 1.2;
+      score += 14 + target.naturalResources * 0.45 + target.industry * 3 + target.economy * 2 - target.ships * 1.2;
     } else {
       score += 4 - target.ships * 0.4;
     }

@@ -216,12 +216,13 @@ function renderStarSelection(star) {
   const canManage = star.ownerId === HUMAN_PLAYER_ID;
   const dockedCarriers = dockedCarriersAtStar(app.state, star.id);
   const human = getPlayer(app.state, HUMAN_PLAYER_ID);
+  const resourcePlayer = owner || human;
   const actions = canManage
     ? [
       actionButton("upgrade-star", "Economy +" + upgradeCost(star, "economy", human), { id: star.id, field: "economy" }, canUpgradeStar(human, star, "economy")),
       actionButton("upgrade-star", "Industry +" + upgradeCost(star, "industry", human), { id: star.id, field: "industry" }, canUpgradeStar(human, star, "industry")),
       actionButton("upgrade-star", "Science +" + upgradeCost(star, "science", human), { id: star.id, field: "science" }, canUpgradeStar(human, star, "science")),
-      actionButton("build-gate", star.gate ? "Gate Online" : "Warp Gate " + gateCost(star), { id: star.id }, !star.gate),
+      actionButton("build-gate", star.gate ? "Gate Online" : "Warp Gate " + gateCost(human), { id: star.id }, !star.gate),
       actionButton("build-carrier", "New Carrier " + carrierCost(), { id: star.id }, true)
     ].join("")
     : "";
@@ -233,6 +234,8 @@ function renderStarSelection(star) {
     '<div class="metrics-grid">',
     metricBlock("Ships", totalDefendingShipsAtStar(app.state, star)),
     metricBlock("Owner", owner ? owner.name.split(" ")[0] : "Neutral"),
+    metricBlock("Natural", star.naturalResources),
+    metricBlock("Resources", effectiveNaturalResources(star, resourcePlayer)),
     metricBlock("Economy", star.economy),
     metricBlock("Industry", star.industry),
     metricBlock("Science", star.science),

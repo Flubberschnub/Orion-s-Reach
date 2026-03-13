@@ -135,6 +135,10 @@ function tooClose(stars, x, y, z, minDistance) {
   return false;
 }
 
+function generateNaturalResources(rng) {
+  return 5 + Math.floor(rng() * 21);
+}
+
 function assignHomeworlds(state) {
   const anchors = [
     { x: -470, z: -310 },
@@ -579,14 +583,11 @@ export function researchCost(level) {
 
 export function upgradeCost(star, field, player) {
   const baseCost = (field === "industry" ? 22 : field === "science" ? 18 : 16) + star[field] * 10;
-  if (!player || !player.tech) {
-    return baseCost;
-  }
-  return Math.max(5, Math.ceil(baseCost * Math.max(0.55, 1 - Math.max(0, player.tech.terraforming - 1) * 0.06)));
+  return Math.max(5, Math.ceil(baseCost * resourceCostMultiplier(star, player)));
 }
 
-export function gateCost(star) {
-  return 75 + star.industry * 8;
+export function gateCost(player) {
+  return Math.max(25, Math.ceil(75 * terraformingGateDiscount(player)));
 }
 
 export function carrierCost() {
@@ -624,4 +625,30 @@ export function isCarrierVisible(state, carrier) {
     return state.stars.some((star) => state.visibility[star.id] && distanceToPoint(star, point) < 72);
   }
   return !!state.visibility[carrier.dockedStarId];
+}
+
+export function effectiveNaturalResources(star, player) {
+  const naturalResources = sanitizeNaturalResources(star && star.naturalResources, 0, star);
+  const terraformingLevel = player && player.tech ? Math.max(0, player.tech.terraforming) : 0;
+  return terraformingLevel * 5 + naturalResources;
+}
+
+function resourceCostMultiplier(star, player) {
+  return clamp(1.3 - effectiveNaturalResources(star, player) * 0.02, 0.45, 1.15);
+}
+
+function terraformingGateDiscount(player) {
+  if (!player || !player.tech) {
+    return 1;
+  }
+  return clamp(1 - Math.max(0, player.tech.terraforming - 1) * 0.06, 0.5, 1);
+}
+
+function sanitizeNaturalResources(value, seed, star) {
+  const parsed = Number(value);
+  if (isFinite(parsed) && parsed >= 0) {
+    return Math.floor(parsed);
+  }
+  const hash = Math.abs(Math.sin((seed || 1) * 0.001 + (star ? star.id : 0) * 12.9898 + (star ? star.x : 0) * 0.01 + (star ? star.z : 0) * 0.01)) * 43758.5453;
+  return 5 + Math.floor((hash - Math.floor(hash)) * 21);
 }

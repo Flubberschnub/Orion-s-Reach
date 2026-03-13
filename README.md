@@ -17,7 +17,7 @@ Then open [http://localhost:8000/index.html](http://localhost:8000/index.html).
 - Responsive browser UI for desktop and mobile
 - 3D galaxy renderer on a canvas
 - Real-time hourly ticks with 24-hour production cycles
-- Stars with Economy, Industry, Science, warp gates, and terraforming-based upgrade discounts
+- Stars with Economy, Industry, Science, natural resources, warp gates, and terraforming-based upgrade discounts
 - Carriers with ship transfer, direct travel, queued waypoints, and wormholes
 - Seven tech tracks
 - AI empires, diplomacy, tech sharing, intel board, and local save support
