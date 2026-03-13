@@ -1,0 +1,627 @@
+import { app } from "../core/app-context.js";
+import {
+  EMPIRES,
+  HUMAN_PLAYER_ID,
+  PRODUCTION_CYCLE_HOURS,
+  RELATIONS,
+  STAR_NAMES,
+  STORAGE_KEY,
+  TECHS
+} from "../core/config.js";
+import {
+  clamp,
+  distanceBetweenStars,
+  distanceToPoint,
+  isValidTechId,
+  lerp,
+  sanitizeResearchProgress,
+  sanitizeWholeNumber,
+  seededRandom
+} from "../core/utils.js";
+
+export function createNewGame(seed) {
+  const rng = seededRandom(seed);
+  const state = {
+    seed,
+    running: true,
+    paused: false,
+    speed: 1,
+    clockHours: 0,
+    productionCountdown: PRODUCTION_CYCLE_HOURS,
+    messages: [],
+    selection: null,
+    nextCarrierId: 1,
+    players: [],
+    stars: [],
+    carriers: [],
+    wormholes: [],
+    visibility: {}
+  };
+
+  for (let index = 0; index < EMPIRES.length; index += 1) {
+    const empire = EMPIRES[index];
+    state.players.push({
+      id: index,
+      name: empire.name,
+      color: empire.color,
+      accent: empire.accent,
+      temperament: empire.temperament,
+      isHuman: index === HUMAN_PLAYER_ID,
+      credits: 80,
+      tech: {
+        weapons: 1,
+        propulsion: 1,
+        scanning: 1,
+        terraforming: 1,
+        experimentation: 1,
+        banking: 1,
+        manufacturing: 1
+      },
+      researchFocus: "weapons",
+      queuedResearchFocus: null,
+      researchProgress: 0,
+      defeated: false,
+      trust: {},
+      relations: {},
+      stats: null
+    });
+  }
+
+  initializeRelations(state);
+  state.stars = generateStars(rng);
+  assignHomeworlds(state);
+  seedNeutralStars(rng, state);
+  state.wormholes = createWormholes(rng, state.stars);
+  state.carriers = createStartingCarriers(state);
+  state.messages.push({ hour: 0, text: "Command uplink active. Expand quickly, upgrade with intent, and keep your carriers moving." });
+  state.selection = { type: "star", id: state.players[HUMAN_PLAYER_ID].homeStarId };
+  recomputeCaches(state);
+  return state;
+}
+
+function initializeRelations(state) {
+  for (let first = 0; first < state.players.length; first += 1) {
+    for (let second = 0; second < state.players.length; second += 1) {
+      if (first === second) {
+        continue;
+      }
+      state.players[first].relations[second] = "neutral";
+      state.players[first].trust[second] = 0.35 + Math.abs(Math.sin((first + 1) * (second + 2))) * 0.2;
+    }
+  }
+}
+
+function generateStars(rng) {
+  const stars = [];
+  for (let index = 0; index < 36; index += 1) {
+    let x;
+    let y;
+    let z;
+    do {
+      x = (rng() - 0.5) * 1300;
+      y = (rng() - 0.5) * 180;
+      z = (rng() - 0.5) * 1000;
+    } while (tooClose(stars, x, y, z, 120));
+
+    stars.push({
+      id: index,
+      name: STAR_NAMES[index % STAR_NAMES.length] + (index >= STAR_NAMES.length ? " " + (index - STAR_NAMES.length + 2) : ""),
+      x,
+      y,
+      z,
+      ownerId: null,
+      ships: 0,
+      shipProgress: 0,
+      economy: 0,
+      industry: 0,
+      science: 0,
+      gate: false,
+      homeworld: false,
+      invaderOwnerId: null,
+      invaderShips: 0
+    });
+  }
+  return stars;
+}
+
+function tooClose(stars, x, y, z, minDistance) {
+  for (let index = 0; index < stars.length; index += 1) {
+    const star = stars[index];
+    const distance = Math.sqrt((star.x - x) * (star.x - x) + (star.y - y) * (star.y - y) + (star.z - z) * (star.z - z));
+    if (distance < minDistance) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function assignHomeworlds(state) {
+  const anchors = [
+    { x: -470, z: -310 },
+    { x: 430, z: -270 },
+    { x: -430, z: 280 },
+    { x: 460, z: 300 }
+  ];
+
+  for (let index = 0; index < state.players.length; index += 1) {
+    const star = findClosestUnclaimedStar(state.stars, anchors[index].x, anchors[index].z);
+    star.ownerId = state.players[index].id;
+    star.homeworld = true;
+    star.ships = 24;
+    star.economy = 2;
+    star.industry = 3;
+    star.science = 2;
+    star.gate = true;
+    state.players[index].homeStarId = star.id;
+  }
+}
+
+function findClosestUnclaimedStar(stars, x, z) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (let index = 0; index < stars.length; index += 1) {
+    if (stars[index].ownerId !== null) {
+      continue;
+    }
+    const dx = stars[index].x - x;
+    const dz = stars[index].z - z;
+    const distance = dx * dx + dz * dz;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = stars[index];
+    }
+  }
+  return best;
+}
+
+function seedNeutralStars(rng, state) {
+  for (let index = 0; index < state.stars.length; index += 1) {
+    const star = state.stars[index];
+    if (star.ownerId !== null) {
+      continue;
+    }
+    star.economy = 0;
+    star.industry = 0;
+    star.science = 0;
+    star.ships = 0;
+    star.gate = false;
+  }
+}
+
+function createWormholes(rng, stars) {
+  const links = [];
+  const used = {};
+
+  while (links.length < 5) {
+    const a = Math.floor(rng() * stars.length);
+    const b = Math.floor(rng() * stars.length);
+    if (a === b || used[a + ":" + b] || used[b + ":" + a]) {
+      continue;
+    }
+    if (distanceBetweenStars(stars[a], stars[b]) < 180) {
+      continue;
+    }
+    used[a + ":" + b] = true;
+    links.push({ a, b });
+  }
+
+  return links;
+}
+
+function createStartingCarriers(state) {
+  const carriers = [];
+  for (let index = 0; index < state.players.length; index += 1) {
+    carriers.push({
+      id: state.nextCarrierId++,
+      name: state.players[index].name.split(" ")[0] + " I",
+      ownerId: index,
+      ships: 8,
+      dockedStarId: state.players[index].homeStarId,
+      transit: null,
+      route: []
+    });
+    getStar(state, state.players[index].homeStarId).ships -= 8;
+  }
+  return carriers;
+}
+
+export function loadGame() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.players || !parsed.stars || !parsed.carriers) {
+      return null;
+    }
+    return parsed;
+  } catch (error) {
+    return null;
+  }
+}
+
+export function saveGame(state, manual) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return manual ? "saved" : "autosaved";
+  } catch (error) {
+    return "failed";
+  }
+}
+
+export function normalizeGameState(state) {
+  if (!state) {
+    return createNewGame(Date.now());
+  }
+
+  state.messages = state.messages || [];
+  state.visibility = state.visibility || {};
+  state.players = state.players || [];
+  state.stars = state.stars || [];
+  state.carriers = state.carriers || [];
+  state.nextCarrierId = state.nextCarrierId || 1;
+
+  state.players.forEach((player) => {
+    player.researchFocus = isValidTechId(player.researchFocus) ? player.researchFocus : TECHS[0].id;
+    player.queuedResearchFocus = isValidTechId(player.queuedResearchFocus) && player.queuedResearchFocus !== player.researchFocus
+      ? player.queuedResearchFocus
+      : null;
+    player.researchProgress = sanitizeResearchProgress(player.researchProgress);
+  });
+
+  state.stars.forEach((star) => {
+    star.shipProgress = sanitizeResearchProgress(star.shipProgress);
+  });
+
+  state.carriers.forEach((carrier) => {
+    carrier.route = normalizeRoute(carrier.route);
+    if (carrier.transit) {
+      carrier.transit.order = normalizeWaypointOrder(carrier.transit.order);
+      carrier.transit.finalTickDistance = carrier.transit.finalTickDistance || 0;
+    }
+    if (carrier.id >= state.nextCarrierId) {
+      state.nextCarrierId = carrier.id + 1;
+    }
+  });
+
+  return state;
+}
+
+export function recomputeCaches(state) {
+  state.visibility = computeVisibility(state, HUMAN_PLAYER_ID);
+  for (let index = 0; index < state.players.length; index += 1) {
+    state.players[index].stats = computePlayerStats(state, index);
+  }
+}
+
+function computeVisibility(state, playerId) {
+  const player = getPlayer(state, playerId);
+  const range = scanningRange(player);
+  const visible = {};
+  const owned = ownedStarsFor(state, playerId);
+  const carriers = carriersForOwner(state, playerId);
+
+  for (let ownedIndex = 0; ownedIndex < owned.length; ownedIndex += 1) {
+    visible[owned[ownedIndex].id] = true;
+    for (let starIndex = 0; starIndex < state.stars.length; starIndex += 1) {
+      if (distanceBetweenStars(owned[ownedIndex], state.stars[starIndex]) <= range) {
+        visible[state.stars[starIndex].id] = true;
+      }
+    }
+  }
+
+  for (let carrierIndex = 0; carrierIndex < carriers.length; carrierIndex += 1) {
+    const point = carrierWorldPosition(state, carriers[carrierIndex]);
+    for (let starIndex = 0; starIndex < state.stars.length; starIndex += 1) {
+      if (distanceToPoint(state.stars[starIndex], point) <= range) {
+        visible[state.stars[starIndex].id] = true;
+      }
+    }
+  }
+
+  return visible;
+}
+
+export function ensureSelectionIsValid(state) {
+  if (!state.selection) {
+    return;
+  }
+  if (state.selection.type === "star" && !getStar(state, state.selection.id)) {
+    state.selection = null;
+  }
+  if (state.selection.type === "carrier" && !getCarrier(state, state.selection.id)) {
+    state.selection = null;
+  }
+}
+
+export function defaultWaypointOrder() {
+  return { type: "none", amount: 0 };
+}
+
+export function normalizeWaypointOrder(order) {
+  const normalized = order || defaultWaypointOrder();
+  let type = normalized.type || "none";
+  if (!isValidWaypointOrderType(type)) {
+    type = "none";
+  }
+  return {
+    type,
+    amount: sanitizeWholeNumber(normalized.amount)
+  };
+}
+
+export function createWaypoint(starId, order) {
+  return {
+    starId: Number(starId),
+    order: normalizeWaypointOrder(order)
+  };
+}
+
+export function getWaypointStarId(waypoint) {
+  return typeof waypoint === "number" ? waypoint : waypoint.starId;
+}
+
+export function getWaypointOrder(waypoint) {
+  return normalizeWaypointOrder(waypoint && waypoint.order);
+}
+
+function normalizeRoute(route) {
+  return (route || []).map((waypoint) => {
+    if (typeof waypoint === "number") {
+      return createWaypoint(waypoint, defaultWaypointOrder());
+    }
+    if (waypoint && typeof waypoint.starId === "number") {
+      return createWaypoint(waypoint.starId, waypoint.order);
+    }
+    if (waypoint && typeof waypoint.starId === "string") {
+      return createWaypoint(Number(waypoint.starId), waypoint.order);
+    }
+    return null;
+  }).filter(Boolean);
+}
+
+export function getRouteOrderDraft(carrierId) {
+  if (!app.ui.routeOrderDrafts[carrierId]) {
+    app.ui.routeOrderDrafts[carrierId] = defaultWaypointOrder();
+  }
+  return app.ui.routeOrderDrafts[carrierId];
+}
+
+export function waypointOrderUsesAmount(type) {
+  return type === "drop_amount" || type === "collect_amount" || type === "garrison";
+}
+
+export function describeWaypointOrder(order) {
+  if (order.type === "drop_all") {
+    return "drop all";
+  }
+  if (order.type === "collect_all") {
+    return "collect all";
+  }
+  if (order.type === "drop_amount") {
+    return "drop " + order.amount;
+  }
+  if (order.type === "collect_amount") {
+    return "collect " + order.amount;
+  }
+  if (order.type === "garrison") {
+    return "garrison " + order.amount;
+  }
+  return "no transfer";
+}
+
+export function isValidWaypointOrderType(type) {
+  return type === "none" ||
+    type === "drop_all" ||
+    type === "collect_all" ||
+    type === "drop_amount" ||
+    type === "collect_amount" ||
+    type === "garrison";
+}
+
+export function getStar(state, id) {
+  return state.stars.find((star) => star.id === id) || null;
+}
+
+export function getCarrier(state, id) {
+  return state.carriers.find((carrier) => carrier.id === id) || null;
+}
+
+export function getPlayer(state, id) {
+  return state.players[id];
+}
+
+export function ownedStarsFor(state, ownerId) {
+  return state.stars.filter((star) => star.ownerId === ownerId);
+}
+
+export function carriersForOwner(state, ownerId) {
+  return state.carriers.filter((carrier) => carrier.ownerId === ownerId);
+}
+
+export function countCarriersDockedAt(state, starId, ownerId) {
+  return state.carriers.filter((carrier) => carrier.ownerId === ownerId && carrier.dockedStarId === starId).length;
+}
+
+export function dockedCarriersAtStar(state, starId, ownerId) {
+  return state.carriers.filter((carrier) => {
+    return carrier.dockedStarId === starId && (ownerId === undefined || carrier.ownerId === ownerId);
+  });
+}
+
+export function dockedCarrierShipsAtStar(state, starId, ownerId) {
+  return dockedCarriersAtStar(state, starId, ownerId).reduce((sum, carrier) => sum + carrier.ships, 0);
+}
+
+export function totalDefendingShipsAtStar(state, star) {
+  if (star.ownerId === null) {
+    return star.ships;
+  }
+  return star.ships + dockedCarrierShipsAtStar(state, star.id, star.ownerId);
+}
+
+export function computePlayerStats(state, playerId) {
+  const stars = ownedStarsFor(state, playerId);
+  const carriers = carriersForOwner(state, playerId);
+  let ships = 0;
+  let economy = 0;
+  let industry = 0;
+  let science = 0;
+
+  for (let index = 0; index < stars.length; index += 1) {
+    ships += stars[index].ships;
+    economy += stars[index].economy;
+    industry += stars[index].industry;
+    science += stars[index].science;
+  }
+
+  for (let index = 0; index < carriers.length; index += 1) {
+    ships += carriers[index].ships;
+  }
+
+  return {
+    stars: stars.length,
+    carriers: carriers.length,
+    ships,
+    economy,
+    industry,
+    science
+  };
+}
+
+export function computePower(state, playerId) {
+  const player = getPlayer(state, playerId);
+  const stats = player.stats || computePlayerStats(state, playerId);
+  let techPower = 0;
+  TECHS.forEach((tech) => {
+    techPower += player.tech[tech.id];
+  });
+  return Math.round(stats.ships + stats.industry * 4 + stats.economy * 2 + techPower * 8);
+}
+
+export function travelHours(state, ownerId, fromId, toId) {
+  const from = getStar(state, fromId);
+  const to = getStar(state, toId);
+  if (isWormholeLink(state, fromId, toId)) {
+    return 1;
+  }
+  let speed = 26 + getPlayer(state, ownerId).tech.propulsion * 8;
+  if (from.gate && to.gate) {
+    speed *= 2.6;
+  }
+  return Math.max(1, Math.ceil(distanceBetweenStars(from, to) / speed));
+}
+
+export function canTravelDirect(state, ownerId, fromId, toId) {
+  if (fromId === toId) {
+    return false;
+  }
+  if (isWormholeLink(state, fromId, toId)) {
+    return true;
+  }
+  return distanceBetweenStars(getStar(state, fromId), getStar(state, toId)) <= hyperspaceRange(getPlayer(state, ownerId));
+}
+
+export function isWormholeLink(state, fromId, toId) {
+  return state.wormholes.some((link) => {
+    return (link.a === fromId && link.b === toId) || (link.b === fromId && link.a === toId);
+  });
+}
+
+export function carrierWorldPosition(state, carrier) {
+  if (carrier.transit) {
+    const from = getStar(state, carrier.transit.fromStarId);
+    const to = getStar(state, carrier.transit.toStarId);
+    const ratio = 1 - carrier.transit.hoursRemaining / carrier.transit.totalHours;
+    return {
+      x: lerp(from.x, to.x, ratio),
+      y: lerp(from.y, to.y, ratio) + 12,
+      z: lerp(from.z, to.z, ratio)
+    };
+  }
+
+  const star = getStar(state, carrier.dockedStarId);
+  const offset = carrier.id % 5 * 7;
+  return {
+    x: star.x + offset,
+    y: star.y + 16 + carrier.id % 3 * 4,
+    z: star.z - offset
+  };
+}
+
+export function carrierRouteWorldPoints(state, carrier) {
+  const points = [carrierWorldPosition(state, carrier)];
+  if (carrier.transit) {
+    points.push(starToPoint(getStar(state, carrier.transit.toStarId)));
+  }
+  carrier.route.forEach((waypoint) => {
+    points.push(starToPoint(getStar(state, getWaypointStarId(waypoint))));
+  });
+  return points;
+}
+
+export function starToPoint(star) {
+  return { x: star.x, y: star.y, z: star.z };
+}
+
+export function scanningRange(player) {
+  return 170 + player.tech.scanning * 55;
+}
+
+export function hyperspaceRange(player) {
+  return 170 + player.tech.propulsion * 70;
+}
+
+export function researchCost(level) {
+  return 24 + level * 18;
+}
+
+export function upgradeCost(star, field, player) {
+  const baseCost = (field === "industry" ? 22 : field === "science" ? 18 : 16) + star[field] * 10;
+  if (!player || !player.tech) {
+    return baseCost;
+  }
+  return Math.max(5, Math.ceil(baseCost * Math.max(0.55, 1 - Math.max(0, player.tech.terraforming - 1) * 0.06)));
+}
+
+export function gateCost(star) {
+  return 75 + star.industry * 8;
+}
+
+export function carrierCost() {
+  return 25;
+}
+
+export function canUpgradeStar(player, star, field) {
+  if (star.ownerId !== player.id) {
+    return false;
+  }
+  return true;
+}
+
+export function areAllied(state, firstId, secondId) {
+  return firstId !== null && secondId !== null && getPlayer(state, firstId).relations[secondId] === "alliance";
+}
+
+export function isHostile(state, firstId, secondId) {
+  if (secondId === null) {
+    return true;
+  }
+  return getPlayer(state, firstId).relations[secondId] === "war";
+}
+
+export function describeCarrierLocation(state, carrier) {
+  if (carrier.transit) {
+    return getStar(state, carrier.transit.fromStarId).name + " -> " + getStar(state, carrier.transit.toStarId).name + " (" + carrier.transit.hoursRemaining + "h)";
+  }
+  return "Docked at " + getStar(state, carrier.dockedStarId).name;
+}
+
+export function isCarrierVisible(state, carrier) {
+  if (carrier.transit) {
+    const point = carrierWorldPosition(state, carrier);
+    return state.stars.some((star) => state.visibility[star.id] && distanceToPoint(star, point) < 72);
+  }
+  return !!state.visibility[carrier.dockedStarId];
+}

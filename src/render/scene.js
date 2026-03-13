@@ -1,0 +1,326 @@
+import { app } from "../core/app-context.js";
+import { HUMAN_PLAYER_ID } from "../core/config.js";
+import {
+  carrierRouteWorldPoints,
+  carrierWorldPosition,
+  getCarrier,
+  getPlayer,
+  getStar,
+  hyperspaceRange,
+  isCarrierVisible,
+  scanningRange,
+  starToPoint,
+  totalDefendingShipsAtStar
+} from "../game/model.js";
+import {
+  cross,
+  dot,
+  normalize
+} from "../core/utils.js";
+
+export function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  app.dom.canvas.width = Math.floor(window.innerWidth * dpr);
+  app.dom.canvas.height = Math.floor(window.innerHeight * dpr);
+  app.dom.canvas.style.width = window.innerWidth + "px";
+  app.dom.canvas.style.height = window.innerHeight + "px";
+  app.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  app.ui.dirty = true;
+}
+
+export function buildBackgroundStars() {
+  const colors = ["rgba(255,255,255,0.95)", "rgba(154,214,255,0.7)", "rgba(255,238,206,0.6)"];
+  for (let index = 0; index < 240; index += 1) {
+    app.ui.backgroundStars.push({
+      x: Math.random(),
+      y: Math.random(),
+      radius: Math.random() * 1.8 + 0.4,
+      alpha: Math.random() * 0.65 + 0.14,
+      color: colors[Math.floor(Math.random() * colors.length)]
+    });
+  }
+}
+
+export function renderScene() {
+  const ctx = app.ctx;
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  drawBackground(ctx);
+  app.ui.hitTargets = [];
+  const camera = cameraState();
+  drawGalaxyRings(ctx, camera);
+  drawWormholes(ctx, camera);
+  drawRoutes(ctx, camera);
+  drawStars(ctx, camera);
+  drawCarriers(ctx, camera);
+  drawSelectionHints(ctx, camera);
+}
+
+export function centerCurrentSelection() {
+  if (!app.state.selection) {
+    return;
+  }
+  if (app.state.selection.type === "star") {
+    centerOnWorld(getStar(app.state, app.state.selection.id));
+  } else {
+    centerOnWorld(carrierWorldPosition(app.state, getCarrier(app.state, app.state.selection.id)));
+  }
+}
+
+export function centerOnWorld(point) {
+  app.ui.camera.target.x = point.x;
+  app.ui.camera.target.y = point.y;
+  app.ui.camera.target.z = point.z;
+}
+
+export function cameraState() {
+  const camera = app.ui.camera;
+  const cp = Math.cos(camera.pitch);
+  const eye = {
+    x: camera.target.x + camera.distance * cp * Math.cos(camera.yaw),
+    y: camera.target.y + camera.distance * Math.sin(camera.pitch),
+    z: camera.target.z + camera.distance * cp * Math.sin(camera.yaw)
+  };
+  const forward = normalize({
+    x: camera.target.x - eye.x,
+    y: camera.target.y - eye.y,
+    z: camera.target.z - eye.z
+  });
+  const right = normalize(cross(forward, { x: 0, y: 1, z: 0 }));
+  const up = normalize(cross(right, forward));
+  return {
+    eye,
+    forward,
+    right,
+    up,
+    focal: Math.min(window.innerWidth, window.innerHeight) * 0.9
+  };
+}
+
+export function projectPoint(camera, point) {
+  const relative = {
+    x: point.x - camera.eye.x,
+    y: point.y - camera.eye.y,
+    z: point.z - camera.eye.z
+  };
+  const x = dot(relative, camera.right);
+  const y = dot(relative, camera.up);
+  const z = dot(relative, camera.forward);
+  if (z <= 8) {
+    return null;
+  }
+  const scale = camera.focal / z;
+  return {
+    x: window.innerWidth / 2 + x * scale,
+    y: window.innerHeight / 2 - y * scale,
+    depth: z,
+    scale
+  };
+}
+
+function projectStar(camera, star) {
+  return projectPoint(camera, { x: star.x, y: star.y, z: star.z });
+}
+
+function drawBackground(ctx) {
+  const gradient = ctx.createRadialGradient(window.innerWidth * 0.5, window.innerHeight * 0.3, 20, window.innerWidth * 0.5, window.innerHeight * 0.3, window.innerWidth * 0.8);
+  gradient.addColorStop(0, "rgba(18, 52, 80, 0.14)");
+  gradient.addColorStop(1, "rgba(4, 8, 18, 0.02)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+  app.ui.backgroundStars.forEach((star) => {
+    ctx.fillStyle = star.color;
+    ctx.globalAlpha = star.alpha;
+    ctx.beginPath();
+    ctx.arc(star.x * window.innerWidth, star.y * window.innerHeight, star.radius, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawGalaxyRings(ctx, camera) {
+  [280, 480, 700].forEach((radius) => {
+    drawProjectedCircle(ctx, camera, { x: 0, y: 0, z: 0 }, radius, "rgba(106, 190, 255, 0.08)");
+  });
+}
+
+function drawWormholes(ctx, camera) {
+  app.state.wormholes.forEach((link) => {
+    const from = projectStar(camera, getStar(app.state, link.a));
+    const to = projectStar(camera, getStar(app.state, link.b));
+    if (!from || !to) {
+      return;
+    }
+    ctx.save();
+    ctx.strokeStyle = "rgba(158, 247, 211, 0.24)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 8]);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawRoutes(ctx, camera) {
+  app.state.carriers.forEach((carrier) => {
+    const points = carrierRouteWorldPoints(app.state, carrier).map((point) => projectPoint(camera, point)).filter(Boolean);
+    if (points.length < 2) {
+      return;
+    }
+    ctx.save();
+    ctx.strokeStyle = getPlayer(app.state, carrier.ownerId).accent;
+    ctx.globalAlpha = carrier.ownerId === HUMAN_PLAYER_ID ? 0.7 : 0.24;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let index = 1; index < points.length; index += 1) {
+      ctx.lineTo(points[index].x, points[index].y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawStars(ctx, camera) {
+  const visibleStars = app.state.stars.map((star) => ({ star, projected: projectStar(camera, star) })).filter((entry) => !!entry.projected).sort((first, second) => second.projected.depth - first.projected.depth);
+  visibleStars.forEach((entry) => {
+    const star = entry.star;
+    const projected = entry.projected;
+    const visible = !!app.state.visibility[star.id];
+    const owner = star.ownerId !== null ? getPlayer(app.state, star.ownerId) : null;
+    const color = owner ? owner.color : "#90a2b7";
+    const localStrength = totalDefendingShipsAtStar(app.state, star);
+    const radius = Math.max(4, 5.2 + projected.scale * 0.42 + (star.homeworld ? 1.2 : 0));
+
+    ctx.save();
+    ctx.globalAlpha = visible ? 1 : 0.2;
+    ctx.shadowBlur = 18;
+    ctx.shadowColor = color;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(projected.x, projected.y, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (star.gate && visible) {
+      ctx.strokeStyle = "rgba(255, 207, 138, 0.85)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(projected.x, projected.y, radius + 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (isSelected("star", star.id)) {
+      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(projected.x, projected.y, radius + 6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (visible) {
+      drawStarStrengthMeter(ctx, projected.x, projected.y + radius + 8, localStrength, color);
+      ctx.fillStyle = "rgba(238, 247, 255, 0.9)";
+      ctx.font = "12px 'Segoe UI'";
+      ctx.fillText(star.name + " - " + localStrength, projected.x + radius + 8, projected.y - 8);
+    }
+
+    ctx.restore();
+    app.ui.hitTargets.push({ type: "star", id: star.id, x: projected.x, y: projected.y, radius: radius + 9, depth: projected.depth });
+  });
+}
+
+function drawStarStrengthMeter(ctx, x, y, ships, color) {
+  const pips = Math.max(1, Math.min(10, Math.ceil(Math.max(ships, 1) / 10)));
+  const width = pips * 5 + (pips - 1) * 3;
+  for (let index = 0; index < pips; index += 1) {
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.82;
+    ctx.fillRect(x - width / 2 + index * 8, y, 5, 3);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawCarriers(ctx, camera) {
+  const entries = app.state.carriers
+    .map((carrier) => ({ carrier, projected: projectPoint(camera, carrierWorldPosition(app.state, carrier)) }))
+    .filter((entry) => !!entry.projected)
+    .sort((first, second) => second.projected.depth - first.projected.depth);
+
+  entries.forEach((entry) => {
+    const carrier = entry.carrier;
+    const projected = entry.projected;
+    const owner = getPlayer(app.state, carrier.ownerId);
+    const size = 7 + Math.min(6, carrier.ships * 0.3);
+
+    ctx.save();
+    ctx.globalAlpha = carrier.ownerId === HUMAN_PLAYER_ID || isCarrierVisible(app.state, carrier) ? 0.96 : 0.14;
+    ctx.translate(projected.x, projected.y);
+    ctx.fillStyle = owner.color;
+    ctx.beginPath();
+    ctx.moveTo(0, -size);
+    ctx.lineTo(size * 0.78, size * 0.8);
+    ctx.lineTo(0, size * 0.35);
+    ctx.lineTo(-size * 0.78, size * 0.8);
+    ctx.closePath();
+    ctx.fill();
+    if (isSelected("carrier", carrier.id)) {
+      ctx.strokeStyle = "rgba(255,255,255,0.92)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    app.ui.hitTargets.push({ type: "carrier", id: carrier.id, x: projected.x, y: projected.y, radius: size + 8, depth: projected.depth });
+  });
+}
+
+function drawSelectionHints(ctx, camera) {
+  if (!app.state.selection) {
+    return;
+  }
+  const human = getPlayer(app.state, HUMAN_PLAYER_ID);
+  if (app.state.selection.type === "star") {
+    const star = getStar(app.state, app.state.selection.id);
+    drawProjectedCircle(ctx, camera, star, scanningRange(human), "rgba(124, 217, 255, 0.12)");
+    drawProjectedCircle(ctx, camera, star, hyperspaceRange(human), "rgba(158, 247, 211, 0.14)");
+  } else {
+    const carrier = getCarrier(app.state, app.state.selection.id);
+    if (carrier && carrier.dockedStarId !== null) {
+      drawProjectedCircle(ctx, camera, getStar(app.state, carrier.dockedStarId), hyperspaceRange(human), "rgba(255, 207, 138, 0.14)");
+    }
+  }
+}
+
+function drawProjectedCircle(ctx, camera, center, radius, strokeStyle) {
+  ctx.save();
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  let started = false;
+  for (let index = 0; index <= 48; index += 1) {
+    const angle = index / 48 * Math.PI * 2;
+    const projected = projectPoint(camera, {
+      x: center.x + Math.cos(angle) * radius,
+      y: center.y,
+      z: center.z + Math.sin(angle) * radius
+    });
+    if (!projected) {
+      started = false;
+      continue;
+    }
+    if (!started) {
+      ctx.moveTo(projected.x, projected.y);
+      started = true;
+    } else {
+      ctx.lineTo(projected.x, projected.y);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function isSelected(type, id) {
+  return !!app.state.selection && app.state.selection.type === type && app.state.selection.id === id;
+}

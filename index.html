@@ -7,12 +7,12 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" id="appShell">
     <canvas id="galaxyCanvas" aria-label="3D galaxy map"></canvas>
     <div class="ambient-glow ambient-left"></div>
     <div class="ambient-glow ambient-right"></div>
 
-    <header class="topbar panel chrome">
+    <header class="topbar panel chrome" id="topbar">
       <div class="brand-block">
         <div class="brand-mark">OR</div>
         <div>
@@ -49,47 +49,65 @@
       </div>
     </header>
 
-    <aside class="panel chrome left-panel">
+    <aside class="panel chrome left-panel" id="leftPanel">
       <div class="panel-heading">
         <span>Empire</span>
-        <button class="micro-btn" data-action="center-selection">Center</button>
-      </div>
-      <div id="empireSummary" class="summary-grid"></div>
-
-      <div class="subpanel">
-        <div class="subpanel-heading">
-          <span>Owned Stars</span>
-          <span id="ownedStarCount" class="pill-tag">0</span>
+        <div class="panel-tools">
+          <button class="micro-btn" data-action="center-selection">Center</button>
+          <button class="micro-btn panel-toggle-btn" id="leftPanelToggleBtn" data-action="toggle-panel-collapse" data-panel="left">Collapse</button>
         </div>
-        <div id="ownedStarsList" class="scroll-list"></div>
       </div>
+      <div class="panel-body">
+        <div id="empireSummary" class="summary-grid"></div>
 
-      <div class="subpanel">
-        <div class="subpanel-heading">
-          <span>Carriers</span>
-          <span id="carrierCount" class="pill-tag">0</span>
+        <div class="subpanel">
+          <div class="subpanel-heading">
+            <span>Owned Stars</span>
+            <span id="ownedStarCount" class="pill-tag">0</span>
+          </div>
+          <div id="ownedStarsList" class="scroll-list"></div>
         </div>
-        <div id="carrierList" class="scroll-list"></div>
+
+        <div class="subpanel">
+          <div class="subpanel-heading">
+            <span>Carriers</span>
+            <span id="carrierCount" class="pill-tag">0</span>
+          </div>
+          <div id="carrierList" class="scroll-list"></div>
+        </div>
       </div>
     </aside>
 
-    <section class="panel chrome right-panel">
+    <section class="panel chrome right-panel" id="rightPanel">
       <div class="panel-heading">
         <span>Selection</span>
-        <button class="micro-btn" data-action="clear-selection">Clear</button>
+        <div class="panel-tools">
+          <button class="micro-btn" data-action="clear-selection">Clear</button>
+          <button class="micro-btn panel-toggle-btn" id="rightPanelToggleBtn" data-action="toggle-panel-collapse" data-panel="right">Collapse</button>
+        </div>
       </div>
-      <div id="selectionContent" class="selection-body"></div>
+      <div class="panel-body">
+        <div id="selectionContent" class="selection-body"></div>
+      </div>
     </section>
 
-    <section class="panel chrome bottom-panel">
-      <div class="tab-strip" id="tabStrip">
-        <button class="tab-btn active" data-action="set-tab" data-tab="overview">Overview</button>
-        <button class="tab-btn" data-action="set-tab" data-tab="tech">Tech</button>
-        <button class="tab-btn" data-action="set-tab" data-tab="diplomacy">Diplomacy</button>
-        <button class="tab-btn" data-action="set-tab" data-tab="intel">Intel</button>
-        <button class="tab-btn" data-action="set-tab" data-tab="log">Log</button>
+    <section class="panel chrome bottom-panel" id="bottomPanel">
+      <div class="panel-heading bottom-panel-heading">
+        <div class="tab-strip" id="tabStrip">
+          <button class="tab-btn active" data-action="set-tab" data-tab="overview">Overview</button>
+          <button class="tab-btn" data-action="set-tab" data-tab="tech">Tech</button>
+          <button class="tab-btn" data-action="set-tab" data-tab="diplomacy">Diplomacy</button>
+          <button class="tab-btn" data-action="set-tab" data-tab="intel">Intel</button>
+          <button class="tab-btn" data-action="set-tab" data-tab="log">Log</button>
+        </div>
+        <div class="panel-tools panel-tools-tight">
+          <button class="micro-btn" id="bottomPanelExpandBtn" data-action="toggle-bottom-expand">Expand</button>
+          <button class="micro-btn panel-toggle-btn" id="bottomPanelToggleBtn" data-action="toggle-panel-collapse" data-panel="bottom">Collapse</button>
+        </div>
       </div>
-      <div id="tabContent" class="tab-content"></div>
+      <div class="panel-body">
+        <div id="tabContent" class="tab-content"></div>
+      </div>
     </section>
 
     <div id="waypointBanner" class="floating-banner hidden">
@@ -115,7 +133,7 @@
           <button class="micro-btn" data-action="close-help">Close</button>
         </div>
         <div class="help-copy">
-          <p>Orion's Reach is a 3D browser strategy prototype inspired by Neptune's Pride's real-time empire management loop. Time advances in hourly ticks, economy and production resolve every 24 hours, and wars grind through hourly combat rounds.</p>
+          <p>Orion's Reach is a 3D browser strategy prototype inspired by Neptune's Pride's real-time empire management loop. Time advances in hourly ticks, ships and research build continuously every hour, banking resolves every 24 hours, and wars grind through automatic combat rounds.</p>
           <div class="help-grid">
             <div>
               <h3>Core Systems</h3>
@@ -134,7 +152,7 @@
                 <li>Mobile: one finger orbits, two fingers pan and pinch zoom.</li>
                 <li>Tap a star or carrier to inspect it.</li>
                 <li>Use waypoint mode on a selected carrier, then tap stars to queue travel.</li>
-                <li>Production happens every 24 in-game hours, so early expansion matters.</li>
+                <li>Collapse side panels when you want a cleaner map view, or expand the bottom panel for deeper reading.</li>
               </ul>
             </div>
           </div>
@@ -144,6 +162,6 @@
     </section>
   </div>
 
-  <script src="main.js"></script>
+  <script type="module" src="src/main.js"></script>
 </body>
 </html>
