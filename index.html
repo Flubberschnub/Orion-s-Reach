@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Orion's Reach</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <canvas id="galaxyCanvas" aria-label="3D galaxy map"></canvas>
+    <div class="ambient-glow ambient-left"></div>
+    <div class="ambient-glow ambient-right"></div>
+
+    <header class="topbar panel chrome">
+      <div class="brand-block">
+        <div class="brand-mark">OR</div>
+        <div>
+          <div class="eyebrow">Real-Time 4X Command</div>
+          <h1>Orion's Reach</h1>
+        </div>
+      </div>
+
+      <div class="status-strip">
+        <div class="status-pill">
+          <span class="label">Time</span>
+          <strong id="clockLabel">Cycle 1 - 00:00</strong>
+        </div>
+        <div class="status-pill">
+          <span class="label">Credits</span>
+          <strong id="creditsLabel">0</strong>
+        </div>
+        <div class="status-pill">
+          <span class="label">Research</span>
+          <strong id="researchLabel">Weapons 0 / 0</strong>
+        </div>
+      </div>
+
+      <div class="control-strip">
+        <button class="chrome-btn" id="pauseBtn" data-action="toggle-pause">Pause</button>
+        <button class="chrome-btn speed-btn active" data-action="set-speed" data-speed="1">1x</button>
+        <button class="chrome-btn speed-btn" data-action="set-speed" data-speed="2">2x</button>
+        <button class="chrome-btn speed-btn" data-action="set-speed" data-speed="5">5x</button>
+        <button class="chrome-btn" data-action="advance-24">+24h</button>
+        <button class="chrome-btn" data-action="save-game">Save</button>
+        <button class="chrome-btn" data-action="new-game">New Game</button>
+        <button class="chrome-btn accent" data-action="open-help">Help</button>
+      </div>
+    </header>
+
+    <aside class="panel chrome left-panel">
+      <div class="panel-heading">
+        <span>Empire</span>
+        <button class="micro-btn" data-action="center-selection">Center</button>
+      </div>
+      <div id="empireSummary" class="summary-grid"></div>
+
+      <div class="subpanel">
+        <div class="subpanel-heading">
+          <span>Owned Stars</span>
+          <span id="ownedStarCount" class="pill-tag">0</span>
+        </div>
+        <div id="ownedStarsList" class="scroll-list"></div>
+      </div>
+
+      <div class="subpanel">
+        <div class="subpanel-heading">
+          <span>Carriers</span>
+          <span id="carrierCount" class="pill-tag">0</span>
+        </div>
+        <div id="carrierList" class="scroll-list"></div>
+      </div>
+    </aside>
+
+    <section class="panel chrome right-panel">
+      <div class="panel-heading">
+        <span>Selection</span>
+        <button class="micro-btn" data-action="clear-selection">Clear</button>
+      </div>
+      <div id="selectionContent" class="selection-body"></div>
+    </section>
+
+    <section class="panel chrome bottom-panel">
+      <div class="tab-strip" id="tabStrip">
+        <button class="tab-btn active" data-action="set-tab" data-tab="overview">Overview</button>
+        <button class="tab-btn" data-action="set-tab" data-tab="tech">Tech</button>
+        <button class="tab-btn" data-action="set-tab" data-tab="diplomacy">Diplomacy</button>
+        <button class="tab-btn" data-action="set-tab" data-tab="intel">Intel</button>
+        <button class="tab-btn" data-action="set-tab" data-tab="log">Log</button>
+      </div>
+      <div id="tabContent" class="tab-content"></div>
+    </section>
+
+    <div id="waypointBanner" class="floating-banner hidden">
+      Waypoint mode active. Tap stars on the map to queue a route.
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <section id="helpOverlay" class="overlay hidden" aria-hidden="true">
+      <div class="overlay-card panel chrome">
+        <div class="panel-heading">
+          <span>Commander Briefing</span>
+          <button class="micro-btn" data-action="close-help">Close</button>
+        </div>
+        <div class="help-copy">
+          <p>Orion's Reach is a 3D browser strategy prototype inspired by Neptune's Pride's real-time empire management loop. Time advances in hourly ticks, economy and production resolve every 24 hours, and wars grind through hourly combat rounds.</p>
+          <div class="help-grid">
+            <div>
+              <h3>Core Systems</h3>
+              <ul>
+                <li>Economy, Industry, and Science infrastructure on every star.</li>
+                <li>Carriers with ship loading, waypoint queues, and warp-gate travel boosts.</li>
+                <li>Seven tech tracks: Weapons, Propulsion, Scanning, Terraforming, Experimentation, Banking, Manufacturing.</li>
+                <li>Diplomacy controls, alliance-gated tech sharing, and AI rivals.</li>
+                <li>Wormholes, fog-of-war style scanning, and a live empire intel board.</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Controls</h3>
+              <ul>
+                <li>Desktop: drag to orbit, Shift + drag to pan, mouse wheel to zoom.</li>
+                <li>Mobile: one finger orbits, two fingers pan and pinch zoom.</li>
+                <li>Tap a star or carrier to inspect it.</li>
+                <li>Use waypoint mode on a selected carrier, then tap stars to queue travel.</li>
+                <li>Production happens every 24 in-game hours, so early expansion matters.</li>
+              </ul>
+            </div>
+          </div>
+          <p class="fine-print">The app uses original code and placeholder presentation instead of any copied Neptune's Pride assets.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="main.js"></script>
+</body>
+</html>
