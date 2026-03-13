@@ -811,6 +811,7 @@
   }
 
   function renderHud() {
+    var focusSnapshot = captureFocusedField();
     var state = app.state;
     var human = getPlayer(state, HUMAN_PLAYER_ID);
     app.dom.clockLabel.textContent = formatClock(state.clockHours);
@@ -825,6 +826,7 @@
     app.dom.waypointBanner.classList.toggle("hidden", app.ui.routeModeCarrierId === null);
     app.dom.helpOverlay.classList.toggle("hidden", !app.ui.overlayHelpOpen);
     app.dom.helpOverlay.setAttribute("aria-hidden", app.ui.overlayHelpOpen ? "false" : "true");
+    restoreFocusedField(focusSnapshot);
   }
 
   function updateSpeedButtons() {
@@ -832,6 +834,46 @@
     var i;
     for (i = 0; i < buttons.length; i += 1) {
       buttons[i].classList.toggle("active", Number(buttons[i].dataset.speed) === app.state.speed);
+    }
+  }
+
+  function captureFocusedField() {
+    var active = document.activeElement;
+    if (!active || !active.id) {
+      return null;
+    }
+    if (active.tagName !== "INPUT" && active.tagName !== "SELECT" && active.tagName !== "TEXTAREA") {
+      return null;
+    }
+
+    return {
+      id: active.id,
+      value: active.value,
+      start: typeof active.selectionStart === "number" ? active.selectionStart : null,
+      end: typeof active.selectionEnd === "number" ? active.selectionEnd : null
+    };
+  }
+
+  function restoreFocusedField(snapshot) {
+    if (!snapshot) {
+      return;
+    }
+
+    var field = document.getElementById(snapshot.id);
+    if (!field) {
+      return;
+    }
+
+    field.value = snapshot.value;
+    if (typeof field.focus === "function") {
+      field.focus({ preventScroll: true });
+    }
+    if (typeof field.setSelectionRange === "function" && snapshot.start !== null && snapshot.end !== null) {
+      try {
+        field.setSelectionRange(snapshot.start, snapshot.end);
+      } catch (error) {
+        // Number inputs can reject selection ranges in some browsers.
+      }
     }
   }
 
@@ -969,6 +1011,8 @@
         '<button class="action-btn primary" data-action="set-transfer-target" data-id="' + carrier.id + '" data-target="carrier">Set Carrier</button>',
         '<label class="field-stack"><span class="small-print">Planet ships</span><input class="field-input" data-field="star-target" data-id="' + carrier.id + '" id="starTarget-' + carrier.id + '" type="number" min="0" step="1" value="' + dockedStar.ships + '"></label>',
         '<button class="action-btn primary" data-action="set-transfer-target" data-id="' + carrier.id + '" data-target="star">Set Planet</button>',
+        '<button class="action-btn primary" data-action="transfer-all" data-id="' + carrier.id + '" data-target="carrier">All to Carrier</button>',
+        '<button class="action-btn primary" data-action="transfer-all" data-id="' + carrier.id + '" data-target="star">All to Planet</button>',
         "</div>",
         "</div>"
       ].join("") : "",
@@ -1198,7 +1242,7 @@
       var visible = !!app.state.visibility[star.id];
       var owner = star.ownerId !== null ? getPlayer(app.state, star.ownerId) : null;
       var color = owner ? owner.color : "#90a2b7";
-      var radius = Math.max(3, 5 + Math.sqrt(star.ships) * 0.35 + projected.scale * 0.4);
+      var radius = Math.max(4, 5.2 + projected.scale * 0.42 + (star.homeworld ? 1.2 : 0));
 
       ctx.save();
       ctx.globalAlpha = visible ? 1 : 0.22;
@@ -1230,6 +1274,7 @@
       }
 
       if (visible) {
+        drawStarStrengthMeter(ctx, projected.x, projected.y + radius + 8, star.ships, color);
         ctx.fillStyle = "rgba(238, 247, 255, 0.9)";
         ctx.font = "12px 'Segoe UI'";
         ctx.fillText(star.name + " - " + star.ships, projected.x + radius + 8, projected.y - 8);
@@ -1238,6 +1283,22 @@
       ctx.restore();
       app.ui.hitTargets.push({ type: "star", id: star.id, x: projected.x, y: projected.y, radius: radius + 12, depth: projected.depth });
     });
+  }
+
+  function drawStarStrengthMeter(ctx, x, y, ships, color) {
+    var pips = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(Math.max(0, ships)) / 3)));
+    var pipWidth = 5;
+    var gap = 3;
+    var totalWidth = pips * pipWidth + Math.max(0, pips - 1) * gap;
+    var startX = x - totalWidth / 2;
+    var i;
+
+    ctx.save();
+    for (i = 0; i < pips; i += 1) {
+      ctx.fillStyle = hexToRgba(color, 0.92 - i * 0.08);
+      ctx.fillRect(startX + i * (pipWidth + gap), y, pipWidth, 3);
+    }
+    ctx.restore();
   }
 
   function drawCarriers(ctx, camera) {
@@ -1422,6 +1483,8 @@
       transferShips(Number(button.dataset.id), Number(button.dataset.amount));
     } else if (action === "set-transfer-target") {
       setTransferTarget(Number(button.dataset.id), button.dataset.target);
+    } else if (action === "transfer-all") {
+      transferAllShips(Number(button.dataset.id), button.dataset.target);
     } else if (action === "toggle-route") {
       var carrierId = Number(button.dataset.id);
       getRouteOrderDraft(carrierId);
@@ -1561,6 +1624,27 @@
     }
   }
 
+  function transferAllShips(carrierId, target) {
+    var carrier = getCarrier(app.state, carrierId);
+    if (!carrier || carrier.dockedStarId === null) {
+      return;
+    }
+
+    var star = getStar(app.state, carrier.dockedStarId);
+    if (!star || star.ownerId !== HUMAN_PLAYER_ID) {
+      return;
+    }
+
+    var totalShips = carrier.ships + star.ships;
+    if (target === "carrier") {
+      carrier.ships = totalShips;
+      star.ships = 0;
+    } else {
+      star.ships = totalShips;
+      carrier.ships = 0;
+    }
+  }
+
   function clearCarrierRoute(carrierId) {
     var carrier = getCarrier(app.state, carrierId);
     if (!carrier) {
@@ -1687,7 +1771,7 @@
         app.ui.pendingTap = null;
       }
       if (event.shiftKey) {
-        panCamera(-dx, -dy);
+        panCamera(dx, dy);
       } else {
         app.ui.camera.yaw += dx * 0.0052;
         app.ui.camera.pitch = clamp(app.ui.camera.pitch + dy * 0.0042, -1.15, 1.2);
@@ -1700,7 +1784,7 @@
       var currentCenter = { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 };
       if (app.ui.gesture) {
         app.ui.camera.distance = clamp(app.ui.gesture.cameraDistance - (currentDistance - app.ui.gesture.distance) * 0.9, 280, 1800);
-        panCamera(-(currentCenter.x - app.ui.gesture.center.x), -(currentCenter.y - app.ui.gesture.center.y));
+        panCamera(currentCenter.x - app.ui.gesture.center.x, currentCenter.y - app.ui.gesture.center.y);
       }
     }
   }
@@ -1742,12 +1826,10 @@
 
   function panCamera(dx, dy) {
     var camera = cameraState();
-    var factor = app.ui.camera.distance / 900;
-    app.ui.camera.target.x -= camera.right.x * dx * factor;
-    app.ui.camera.target.z -= camera.right.z * dx * factor;
-    app.ui.camera.target.x += camera.up.x * dy * factor * 0.5;
-    app.ui.camera.target.y -= camera.up.y * dy * factor * 0.5;
-    app.ui.camera.target.z += camera.up.z * dy * factor * 0.5;
+    var worldPerPixel = app.ui.camera.distance / camera.focal;
+    app.ui.camera.target.x += (-camera.right.x * dx + camera.up.x * dy) * worldPerPixel;
+    app.ui.camera.target.y += (-camera.right.y * dx + camera.up.y * dy) * worldPerPixel;
+    app.ui.camera.target.z += (-camera.right.z * dx + camera.up.z * dy) * worldPerPixel;
   }
 
   function handleMapTap(x, y) {
@@ -2185,7 +2267,7 @@
   }
 
   function carrierCost(state, star) {
-    return 25 + countCarriersDockedAt(state, star.id, star.ownerId) * 10;
+    return 25;
   }
 
   function canUpgradeStar(player, star, field) {
