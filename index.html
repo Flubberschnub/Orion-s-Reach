@@ -43,6 +43,7 @@
         <button class="chrome-btn speed-btn" data-action="set-speed" data-speed="5">5x</button>
         <button class="chrome-btn" data-action="advance-24">+24h</button>
         <button class="chrome-btn" data-action="save-game">Save</button>
+        <button class="chrome-btn" data-action="open-stats">Stats</button>
         <button class="chrome-btn" data-action="new-game">New Game</button>
         <button class="chrome-btn accent" data-action="open-help">Help</button>
       </div>
@@ -96,6 +97,16 @@
     </div>
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <section id="statsOverlay" class="overlay hidden" aria-hidden="true">
+      <div class="overlay-card panel chrome stats-overlay-card">
+        <div class="panel-heading">
+          <span>Empire Statistics</span>
+          <button class="micro-btn" data-action="close-stats">Close</button>
+        </div>
+        <div id="statsContent" class="selection-body"></div>
+      </div>
+    </section>
 
     <section id="helpOverlay" class="overlay hidden" aria-hidden="true">
       <div class="overlay-card panel chrome">

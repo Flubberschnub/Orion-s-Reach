@@ -13,7 +13,7 @@
     { id: "propulsion", name: "Propulsion", description: "Extends hyperspace range and shortens travel times." },
     { id: "scanning", name: "Scanning", description: "Expands sensor range around stars and moving carriers." },
     { id: "terraforming", name: "Terraforming", description: "Reduces infrastructure upgrade costs across your empire." },
-    { id: "experimentation", name: "Experimentation", description: "Adds bonus research every production cycle." },
+    { id: "experimentation", name: "Experimentation", description: "Improves research generated across your empire every tick." },
     { id: "banking", name: "Banking", description: "Improves credits earned by every point of Economy." },
     { id: "manufacturing", name: "Manufacturing", description: "Improves ship output from Industry." }
   ];
@@ -48,9 +48,11 @@
     ui: {
       activeTab: "overview",
       overlayHelpOpen: false,
+      overlayStatsOpen: false,
       routeModeCarrierId: null,
       toastTimer: 0,
       dirty: true,
+      forceSelectionRender: false,
       routeOrderDrafts: {},
       camera: {
         distance: 980,
@@ -100,6 +102,8 @@
     app.dom.tabStrip = document.getElementById("tabStrip");
     app.dom.pauseBtn = document.getElementById("pauseBtn");
     app.dom.helpOverlay = document.getElementById("helpOverlay");
+    app.dom.statsOverlay = document.getElementById("statsOverlay");
+    app.dom.statsContent = document.getElementById("statsContent");
     app.dom.toast = document.getElementById("toast");
     app.dom.waypointBanner = document.getElementById("waypointBanner");
   }
@@ -127,9 +131,29 @@
       var draft = getRouteOrderDraft(carrierId);
       if (field === "waypoint-order-type") {
         draft.type = event.target.value;
+        syncWaypointAmountFieldDisabled("draft", carrierId, null, draft.type);
       } else {
         draft.amount = sanitizeWholeNumber(event.target.value);
       }
+      app.ui.dirty = true;
+      return;
+    }
+
+    if (field === "route-waypoint-type" || field === "route-waypoint-amount") {
+      var carrier = getCarrier(app.state, Number(event.target.dataset.id));
+      var waypointIndex = Number(event.target.dataset.index);
+      if (!carrier || !carrier.route[waypointIndex]) {
+        return;
+      }
+
+      var order = getWaypointOrder(carrier.route[waypointIndex]);
+      if (field === "route-waypoint-type") {
+        order.type = event.target.value;
+        syncWaypointAmountFieldDisabled("route", carrier.id, waypointIndex, order.type);
+      } else {
+        order.amount = sanitizeWholeNumber(event.target.value);
+      }
+      carrier.route[waypointIndex].order = normalizeWaypointOrder(order);
       app.ui.dirty = true;
     }
   }
@@ -216,6 +240,7 @@
           manufacturing: 1
         },
         researchFocus: "weapons",
+        queuedResearchFocus: null,
         researchProgress: 0,
         defeated: false,
         trust: {},
@@ -346,13 +371,11 @@
       if (star.ownerId !== null) {
         continue;
       }
-      star.economy = Math.floor(rng() * Math.min(3, star.economyCap));
-      star.industry = Math.floor(rng() * Math.min(3, star.industryCap));
-      star.science = Math.floor(rng() * Math.min(3, star.scienceCap));
-      star.ships = 6 + star.economy + star.industry + star.science + Math.floor(rng() * 6);
-      if (rng() > 0.84) {
-        star.gate = true;
-      }
+      star.economy = 0;
+      star.industry = 0;
+      star.science = 0;
+      star.ships = 0;
+      star.gate = false;
     }
   }
 
@@ -418,6 +441,7 @@
     }
     advanceCarriers(state);
     resolveAllBattles(state);
+    resolveResearchTick(state);
 
     if (state.clockHours % PRODUCTION_CYCLE_HOURS === 0) {
       resolveProductionCycle(state);
@@ -437,6 +461,7 @@
 
   function advanceCarriers(state) {
     var i;
+    var arrivalsByStar = {};
     for (i = state.carriers.length - 1; i >= 0; i -= 1) {
       var carrier = state.carriers[i];
       if (!carrier.transit) {
@@ -444,9 +469,32 @@
       }
       carrier.transit.hoursRemaining -= 1;
       if (carrier.transit.hoursRemaining <= 0) {
-        arriveCarrier(state, carrier);
+        if (!arrivalsByStar[carrier.transit.toStarId]) {
+          arrivalsByStar[carrier.transit.toStarId] = [];
+        }
+        arrivalsByStar[carrier.transit.toStarId].push(carrier);
       }
     }
+
+    Object.keys(arrivalsByStar).forEach(function (starId) {
+      var star = getStar(state, Number(starId));
+      var arrivals = arrivalsByStar[starId].slice();
+      if (star.ownerId === null && star.ships <= 0 && dockedCarriersAtStar(state, star.id).length === 0) {
+        arrivals.sort(function (a, b) {
+          return a.transit.finalTickDistance - b.transit.finalTickDistance;
+        });
+      }
+      arrivals.forEach(function (carrier) {
+        arriveCarrier(state, carrier);
+      });
+      if (!starHasCombat(state, star)) {
+        arrivals.forEach(function (carrier) {
+          if (carrier.dockedStarId === star.id && carrier.route.length && star.ownerId === carrier.ownerId) {
+            launchCarrierIfPossible(state, carrier);
+          }
+        });
+      }
+    });
   }
 
   function arriveCarrier(state, carrier) {
@@ -456,26 +504,26 @@
     carrier.transit = null;
     carrier.dockedStarId = destination.id;
 
+    if (destination.ownerId === null && destination.ships <= 0 && dockedCarriersAtStar(state, destination.id).length === 1) {
+      claimNeutralStar(state, destination, carrier.ownerId);
+    }
+
+    state.messages.unshift(makeMessage(state.clockHours, carrier.name + " arrived at " + destination.name + "."));
+
     if (destination.ownerId === carrier.ownerId || areAllied(state, carrier.ownerId, destination.ownerId)) {
-      state.messages.unshift(makeMessage(state.clockHours, carrier.name + " arrived at " + destination.name + "."));
       if (destination.ownerId === carrier.ownerId) {
         executeCarrierArrivalOrder(state, carrier, destination, arrivalOrder);
       }
-      if (carrier.route.length) {
-        launchCarrierIfPossible(state, carrier);
-      }
       return;
     }
+  }
 
-    if (carrier.ships > 0) {
-      beginInvasion(destination, carrier.ownerId, carrier.ships, state);
-      carrier.ships = 0;
-      destroyCarrier(state, carrier.id, carrier.name + " was destroyed in the assault on " + destination.name + ".");
+  function claimNeutralStar(state, star, ownerId) {
+    if (star.ownerId !== null) {
+      return;
     }
-
-    if (destination.ownerId === null && destination.ships <= 0) {
-      captureStar(state, destination, carrier.ownerId, 0);
-    }
+    star.ownerId = ownerId;
+    state.messages.unshift(makeMessage(state.clockHours, getPlayer(state, ownerId).name + " claimed " + star.name + "."));
   }
 
   function executeCarrierArrivalOrder(state, carrier, star, order) {
@@ -521,60 +569,214 @@
     }
   }
 
-  function beginInvasion(star, attackerId, ships, state) {
-    if (star.invaderOwnerId === null) {
-      star.invaderOwnerId = attackerId;
-      star.invaderShips = ships;
-    } else if (star.invaderOwnerId === attackerId) {
-      star.invaderShips += ships;
-    } else {
-      star.invaderShips = Math.max(0, star.invaderShips - ships);
-      if (star.invaderShips === 0) {
-        star.invaderOwnerId = null;
-      }
-    }
-    state.messages.unshift(makeMessage(state.clockHours, getPlayer(state, attackerId).name + " began an assault on " + star.name + "."));
-  }
-
   function resolveAllBattles(state) {
     var i;
     for (i = 0; i < state.stars.length; i += 1) {
-      if (state.stars[i].invaderOwnerId !== null && state.stars[i].invaderShips > 0) {
-        resolveBattleRound(state, state.stars[i]);
+      if (starHasCombat(state, state.stars[i])) {
+        resolveBattleAtStar(state, state.stars[i]);
       }
     }
   }
 
-  function resolveBattleRound(state, star) {
-    var attacker = getPlayer(state, star.invaderOwnerId);
-    var attackerWeapons = attacker.tech.weapons;
-    var defenderWeapons = star.ownerId === null ? 1 : getPlayer(state, star.ownerId).tech.weapons;
-    var attackerShots = Math.min(1, star.invaderShips);
-    var defenderShots = Math.min(2, Math.max(1, star.ships));
+  function resolveBattleAtStar(state, star) {
+    while (starHasCombat(state, star)) {
+      if (star.ownerId === null) {
+        var neutralOwners = presentOwnersAtStar(state, star);
+        if (neutralOwners.length === 1) {
+          claimNeutralStar(state, star, neutralOwners[0]);
+          break;
+        }
+      }
 
-    star.ships = Math.max(0, star.ships - attackerShots * attackerWeapons);
-    star.invaderShips = Math.max(0, star.invaderShips - defenderShots * defenderWeapons);
+      var defenders = defenderTeamOwners(state, star);
+      var attackers = attackerTeamOwners(state, star, defenders);
+      var defenderShips = teamShipsAtStar(state, star, defenders);
+      var attackerShips = teamShipsAtStar(state, star, attackers);
 
-    if (star.ships === 0 && star.invaderShips > 0) {
-      captureStar(state, star, star.invaderOwnerId, star.invaderShips);
+      if (attackerShips <= 0) {
+        break;
+      }
+
+      if (defenderShips <= 0) {
+        captureStar(state, star, largestOwnerInTeam(state, star, attackers), 0);
+        continue;
+      }
+
+      var defenderWeapons = bestWeaponsForTeam(state, defenders) + 1;
+      var attackerWeapons = bestWeaponsForTeam(state, attackers);
+      var battleStartText = "Combat at " + star.name + ": defenders (" + defenderShips + ", W" + defenderWeapons + ") vs attackers (" + attackerShips + ", W" + attackerWeapons + ").";
+
+      while (defenderShips > 0 && attackerShips > 0) {
+        applyDamageToTeam(state, star, attackers, defenderWeapons);
+        attackerShips = teamShipsAtStar(state, star, attackers);
+        if (attackerShips <= 0) {
+          break;
+        }
+        applyDamageToTeam(state, star, defenders, attackerWeapons);
+        defenderShips = teamShipsAtStar(state, star, defenders);
+      }
+
+      if (teamShipsAtStar(state, star, attackers) > 0) {
+        var newOwner = largestOwnerInTeam(state, star, attackers);
+        captureStar(state, star, newOwner, 0);
+        state.messages.unshift(makeMessage(state.clockHours, battleStartText + " Attackers won."));
+      } else {
+        state.messages.unshift(makeMessage(state.clockHours, battleStartText + " Defenders won."));
+        break;
+      }
+    }
+  }
+
+  function starHasCombat(state, star) {
+    if (star.ownerId === null) {
+      return presentOwnersAtStar(state, star).length > 1;
+    }
+    var defenders = defenderTeamOwners(state, star);
+    var attackers = attackerTeamOwners(state, star, defenders);
+    return attackers.length > 0 && teamShipsAtStar(state, star, attackers) > 0;
+  }
+
+  function presentOwnersAtStar(state, star) {
+    var owners = {};
+    if (star.ownerId !== null && star.ships > 0) {
+      owners[star.ownerId] = true;
+    }
+    dockedCarriersAtStar(state, star.id).forEach(function (carrier) {
+      if (carrier.ships > 0) {
+        owners[carrier.ownerId] = true;
+      }
+    });
+    return Object.keys(owners).map(function (ownerId) {
+      return Number(ownerId);
+    });
+  }
+
+  function defenderTeamOwners(state, star) {
+    var owners = presentOwnersAtStar(state, star);
+    if (star.ownerId === null) {
+      return [];
+    }
+    return owners.filter(function (ownerId) {
+      return ownerId === star.ownerId || areAllied(state, ownerId, star.ownerId);
+    });
+  }
+
+  function attackerTeamOwners(state, star, defenders) {
+    var defenderSet = {};
+    defenders.forEach(function (ownerId) {
+      defenderSet[ownerId] = true;
+    });
+    return presentOwnersAtStar(state, star).filter(function (ownerId) {
+      return !defenderSet[ownerId];
+    });
+  }
+
+  function teamShipsAtStar(state, star, ownerIds) {
+    return ownerIds.reduce(function (sum, ownerId) {
+      return sum + shipsForOwnerAtStar(state, star, ownerId);
+    }, 0);
+  }
+
+  function shipsForOwnerAtStar(state, star, ownerId) {
+    var total = 0;
+    if (star.ownerId === ownerId) {
+      total += star.ships;
+    }
+    total += dockedCarrierShipsAtStar(state, star.id, ownerId);
+    return total;
+  }
+
+  function bestWeaponsForTeam(state, ownerIds) {
+    return ownerIds.reduce(function (best, ownerId) {
+      return Math.max(best, getPlayer(state, ownerId).tech.weapons);
+    }, 0);
+  }
+
+  function largestOwnerInTeam(state, star, ownerIds) {
+    var bestOwner = ownerIds[0];
+    var bestShips = -1;
+    ownerIds.forEach(function (ownerId) {
+      var ships = shipsForOwnerAtStar(state, star, ownerId);
+      if (ships > bestShips) {
+        bestOwner = ownerId;
+        bestShips = ships;
+      }
+    });
+    return bestOwner;
+  }
+
+  function applyDamageToTeam(state, star, ownerIds, damage) {
+    var entities = teamEntitiesAtStar(state, star, ownerIds);
+    var index = 0;
+    while (damage > 0 && entities.length > 0) {
+      var entity = entities[index % entities.length];
+      applyDamageToEntity(state, star, entity, 1);
+      damage -= 1;
+      entities = entities.filter(function (candidate) {
+        return entityShipCount(state, star, candidate) > 0;
+      });
+      index += 1;
+    }
+  }
+
+  function teamEntitiesAtStar(state, star, ownerIds) {
+    var ownerSet = {};
+    ownerIds.forEach(function (ownerId) {
+      ownerSet[ownerId] = true;
+    });
+
+    var entities = [];
+    if (star.ownerId !== null && ownerSet[star.ownerId] && star.ships > 0) {
+      entities.push({ type: "star" });
+    }
+    dockedCarriersAtStar(state, star.id).forEach(function (carrier) {
+      if (ownerSet[carrier.ownerId] && carrier.ships > 0) {
+        entities.push({ type: "carrier", id: carrier.id });
+      }
+    });
+    return entities;
+  }
+
+  function entityShipCount(state, star, entity) {
+    if (entity.type === "star") {
+      return star.ships;
+    }
+    var carrier = getCarrier(state, entity.id);
+    return carrier ? carrier.ships : 0;
+  }
+
+  function applyDamageToEntity(state, star, entity, damage) {
+    if (entity.type === "star") {
+      star.ships = Math.max(0, star.ships - damage);
       return;
     }
-    if (star.invaderShips === 0) {
-      state.messages.unshift(makeMessage(state.clockHours, star.name + " repelled the invasion."));
-      star.invaderOwnerId = null;
-      star.invaderShips = 0;
+
+    var carrier = getCarrier(state, entity.id);
+    if (!carrier) {
+      return;
+    }
+    carrier.ships = Math.max(0, carrier.ships - damage);
+    if (carrier.ships <= 0) {
+      destroyCarrier(state, carrier.id, carrier.name + " was destroyed at " + star.name + ".");
     }
   }
 
   function captureStar(state, star, ownerId, survivingShips) {
     var previousOwner = star.ownerId;
+    clearDockedCarriersForOwner(state, star.id, previousOwner);
+    if (previousOwner !== null && previousOwner !== ownerId) {
+      var salvage = star.economy * 10;
+      getPlayer(state, ownerId).credits += salvage;
+      star.economy = 0;
+      adjustTrust(state, previousOwner, ownerId, -0.16);
+      if (salvage > 0) {
+        state.messages.unshift(makeMessage(state.clockHours, getPlayer(state, ownerId).name + " salvaged " + salvage + " credits from " + star.name + "."));
+      }
+    }
     star.ownerId = ownerId;
     star.ships = Math.max(0, survivingShips);
     star.invaderOwnerId = null;
     star.invaderShips = 0;
-    if (previousOwner !== null && previousOwner !== ownerId) {
-      adjustTrust(state, previousOwner, ownerId, -0.16);
-    }
     state.messages.unshift(makeMessage(state.clockHours, getPlayer(state, ownerId).name + " captured " + star.name + "."));
   }
 
@@ -592,16 +794,28 @@
         continue;
       }
       var economy = 0;
-      var science = 0;
       for (s = 0; s < stars.length; s += 1) {
         economy += stars[s].economy;
-        science += stars[s].science;
         stars[s].ships += stars[s].industry * (2 + player.tech.manufacturing);
       }
       player.credits += economy * (6 + player.tech.banking * 2);
-      grantResearch(state, player, science * (2 + player.tech.experimentation));
     }
     state.messages.unshift(makeMessage(state.clockHours, "Production cycle resolved across the galaxy."));
+  }
+
+  function resolveResearchTick(state) {
+    var i;
+    for (i = 0; i < state.players.length; i += 1) {
+      var player = state.players[i];
+      if (player.defeated) {
+        continue;
+      }
+      var stats = computePlayerStats(state, player.id);
+      if (!stats.stars) {
+        continue;
+      }
+      grantResearch(state, player, researchProducedPerTick(player, stats));
+    }
   }
 
   function grantResearch(state, player, amount) {
@@ -609,17 +823,26 @@
       return;
     }
     player.researchProgress += amount;
-    player.researchProgress += 1 + Math.floor(randomFromState(state) * player.tech.experimentation);
-    var focus = player.researchFocus;
-    var cost = researchCost(player.tech[focus]);
-    while (player.researchProgress >= cost) {
+    while (true) {
+      var focus = player.researchFocus;
+      var cost = researchCost(player.tech[focus]);
+      if (player.researchProgress < cost) {
+        break;
+      }
       player.researchProgress -= cost;
       player.tech[focus] += 1;
       state.messages.unshift(makeMessage(state.clockHours, player.name + " advanced " + titleCase(focus) + " to level " + player.tech[focus] + "."));
       if (player.isHuman) {
         showToast(titleCase(focus) + " upgraded to level " + player.tech[focus] + ".");
       }
-      cost = researchCost(player.tech[focus]);
+      if (player.queuedResearchFocus && player.queuedResearchFocus !== focus) {
+        state.messages.unshift(makeMessage(state.clockHours, player.name + " shifted research to " + titleCase(player.queuedResearchFocus) + "."));
+        if (player.isHuman) {
+          showToast("Research shifted to " + titleCase(player.queuedResearchFocus) + ".");
+        }
+        player.researchFocus = player.queuedResearchFocus;
+        player.queuedResearchFocus = null;
+      }
     }
   }
 
@@ -646,6 +869,30 @@
       }
     }
     player.researchFocus = lowest;
+    player.queuedResearchFocus = null;
+  }
+
+  function setResearchFocus(player, techId) {
+    if (!isValidTechId(techId)) {
+      return;
+    }
+    player.researchFocus = techId;
+    if (player.queuedResearchFocus === techId) {
+      player.queuedResearchFocus = null;
+    }
+  }
+
+  function queueResearchFocus(player, techId) {
+    if (!isValidTechId(techId) || techId === player.researchFocus) {
+      return;
+    }
+    player.queuedResearchFocus = techId;
+  }
+
+  function clearResearchQueue(player, techId) {
+    if (!techId || player.queuedResearchFocus === techId) {
+      player.queuedResearchFocus = null;
+    }
   }
 
   function aiDiplomacy(state, ai) {
@@ -814,18 +1061,23 @@
     var focusSnapshot = captureFocusedField();
     var state = app.state;
     var human = getPlayer(state, HUMAN_PLAYER_ID);
+    var freezeSelection = !app.ui.forceSelectionRender && shouldFreezeSelectionRender(focusSnapshot);
     app.dom.clockLabel.textContent = formatClock(state.clockHours);
     app.dom.creditsLabel.textContent = String(human.credits);
-    app.dom.researchLabel.textContent = titleCase(human.researchFocus) + " " + human.researchProgress + " / " + researchCost(human.tech[human.researchFocus]);
+    app.dom.researchLabel.textContent = describeResearchStatus(human);
     app.dom.pauseBtn.textContent = state.paused ? "Resume" : "Pause";
     updateSpeedButtons();
     renderEmpireSummary();
     renderOwnedLists();
-    renderSelection();
+    if (!freezeSelection) {
+      renderSelection();
+    }
     renderTabs();
     app.dom.waypointBanner.classList.toggle("hidden", app.ui.routeModeCarrierId === null);
     app.dom.helpOverlay.classList.toggle("hidden", !app.ui.overlayHelpOpen);
     app.dom.helpOverlay.setAttribute("aria-hidden", app.ui.overlayHelpOpen ? "false" : "true");
+    renderStatsOverlay();
+    app.ui.forceSelectionRender = false;
     restoreFocusedField(focusSnapshot);
   }
 
@@ -850,7 +1102,9 @@
       id: active.id,
       value: active.value,
       start: typeof active.selectionStart === "number" ? active.selectionStart : null,
-      end: typeof active.selectionEnd === "number" ? active.selectionEnd : null
+      end: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+      withinSelection: app.dom.selectionContent.contains(active),
+      selectionKey: selectionStateKey(app.state.selection)
     };
   }
 
@@ -864,9 +1118,14 @@
       return;
     }
 
-    field.value = snapshot.value;
-    if (typeof field.focus === "function") {
+    if (document.activeElement !== field && snapshot.value !== undefined) {
+      field.value = snapshot.value;
+    }
+    if (document.activeElement !== field && typeof field.focus === "function") {
       field.focus({ preventScroll: true });
+    }
+    if (document.activeElement !== field) {
+      return;
     }
     if (typeof field.setSelectionRange === "function" && snapshot.start !== null && snapshot.end !== null) {
       try {
@@ -875,6 +1134,23 @@
         // Number inputs can reject selection ranges in some browsers.
       }
     }
+  }
+
+  function shouldFreezeSelectionRender(snapshot) {
+    if (!snapshot || !snapshot.withinSelection) {
+      return false;
+    }
+    if (selectionStateKey(app.state.selection) !== snapshot.selectionKey) {
+      return false;
+    }
+    return !!document.getElementById(snapshot.id);
+  }
+
+  function selectionStateKey(selection) {
+    if (!selection) {
+      return "none";
+    }
+    return selection.type + ":" + selection.id;
   }
 
   function renderEmpireSummary() {
@@ -907,9 +1183,10 @@
     app.dom.carrierCount.textContent = String(carriers.length);
 
     app.dom.ownedStarsList.innerHTML = stars.map(function (star) {
+      var localStrength = totalDefendingShipsAtStar(app.state, star);
       return '<button class="list-btn" data-action="select-star" data-id="' + star.id + '">' +
         "<strong>" + escapeHtml(star.name) + '</strong>' +
-        '<span class="meta">' + star.ships + " ships - E" + star.economy + " I" + star.industry + " S" + star.science + "</span>" +
+        '<span class="meta">' + localStrength + " strength - E" + star.economy + " I" + star.industry + " S" + star.science + "</span>" +
         "</button>";
     }).join("");
 
@@ -956,12 +1233,12 @@
       '<div class="selection-title">' + escapeHtml(star.name) + '</div>',
       '<div class="selection-meta">' + (owner ? escapeHtml(owner.name) : "Unclaimed") + (star.gate ? " - Warp gate" : " - No gate") + '</div>',
       '<div class="metrics-grid">',
-      metricBlock("Ships", star.ships),
+      metricBlock("Ships", totalDefendingShipsAtStar(app.state, star)),
       metricBlock("Owner", owner ? owner.name.split(" ")[0] : "Neutral"),
       metricBlock("Economy", star.economy),
       metricBlock("Industry", star.industry),
       metricBlock("Science", star.science),
-      metricBlock("Conflict", star.invaderOwnerId !== null ? getPlayer(app.state, star.invaderOwnerId).name.split(" ")[0] + " (" + star.invaderShips + ")" : "None"),
+      metricBlock("Conflict", describeStarConflict(app.state, star)),
       "</div>",
       canManage ? '<div class="action-grid">' + actions + "</div>" : "",
       dockedCarriers.length ? '<div class="mini-list"><span class="small-print">Docked carriers</span>' + dockedCarriers.map(function (carrier) {
@@ -979,9 +1256,12 @@
     var dockedStar = carrier.dockedStarId !== null ? getStar(app.state, carrier.dockedStarId) : null;
     var routeDraft = getRouteOrderDraft(carrier.id);
     var routeEntries = carrier.route.map(function (waypoint) {
+      var star = getStar(app.state, getWaypointStarId(waypoint));
+      var order = getWaypointOrder(waypoint);
       return {
-        name: getStar(app.state, getWaypointStarId(waypoint)).name,
-        order: describeWaypointOrder(getWaypointOrder(waypoint))
+        starId: getWaypointStarId(waypoint),
+        name: star ? star.name : "Unknown Star",
+        order: order
       };
     });
 
@@ -1018,8 +1298,8 @@
       ].join("") : "",
       carrier.ownerId === HUMAN_PLAYER_ID ? [
         '<div class="selection-card">',
-        '<strong class="selection-title">Waypoint Orders</strong>',
-        '<div class="selection-meta">While queue mode is active, each tapped star gets this order automatically.</div>',
+        '<strong class="selection-title">New Waypoint Default</strong>',
+        '<div class="selection-meta">While queue mode is active, each tapped star starts with this order. You can edit every queued waypoint below.</div>',
         '<div class="route-order-grid">',
         '<label class="field-stack"><span class="small-print">Action</span><select class="field-input" data-field="waypoint-order-type" data-id="' + carrier.id + '" id="waypointOrderType-' + carrier.id + '">' + renderWaypointOrderOptions(routeDraft.type) + '</select></label>',
         '<label class="field-stack"><span class="small-print">Amount</span><input class="field-input" data-field="waypoint-order-amount" data-id="' + carrier.id + '" id="waypointOrderAmount-' + carrier.id + '" type="number" min="0" step="1" value="' + routeDraft.amount + '"' + (waypointOrderUsesAmount(routeDraft.type) ? "" : " disabled") + "></label>",
@@ -1028,9 +1308,85 @@
         "</div>"
       ].join("") : "",
       routeEntries.length ? '<div class="route-list"><span class="small-print">Queued waypoints</span>' + routeEntries.map(function (entry, index) {
-        return '<div class="route-line">' + (index + 1) + ". " + escapeHtml(entry.name) + " - " + escapeHtml(entry.order) + "</div>";
+        return [
+          '<div class="selection-card route-waypoint-card">',
+          '<div class="route-waypoint-header">',
+          '<div><strong>' + (index + 1) + ". " + escapeHtml(entry.name) + '</strong><span class="selection-meta">' + escapeHtml(describeWaypointOrder(entry.order)) + '</span></div>',
+          carrier.ownerId === HUMAN_PLAYER_ID ? '<button class="micro-btn" data-action="remove-waypoint" data-id="' + carrier.id + '" data-index="' + index + '">Remove</button>' : "",
+          "</div>",
+          carrier.ownerId === HUMAN_PLAYER_ID ? [
+            '<div class="route-order-grid">',
+            '<label class="field-stack"><span class="small-print">Action</span><select class="field-input" data-field="route-waypoint-type" data-id="' + carrier.id + '" data-index="' + index + '" id="routeWaypointType-' + carrier.id + '-' + index + '">' + renderWaypointOrderOptions(entry.order.type) + '</select></label>',
+            '<label class="field-stack"><span class="small-print">Amount</span><input class="field-input" data-field="route-waypoint-amount" data-id="' + carrier.id + '" data-index="' + index + '" id="routeWaypointAmount-' + carrier.id + '-' + index + '" type="number" min="0" step="1" value="' + entry.order.amount + '"' + (waypointOrderUsesAmount(entry.order.type) ? "" : " disabled") + "></label>",
+            '<div class="selection-meta route-note">Waypoint ' + (index + 1) + " is set to " + escapeHtml(describeWaypointOrder(entry.order)) + ".</div>",
+            "</div>"
+          ].join("") : "",
+          "</div>"
+        ].join("");
       }).join("") + "</div>" : '<div class="selection-meta">No queued waypoints.</div>',
       dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID ? '<div class="selection-meta">Docked at ' + escapeHtml(dockedStar.name) + ". Transfer ships, set a waypoint order, then queue the route.</div>" : "",
+      "</div>"
+    ].join("");
+  }
+
+  function renderStatsOverlay() {
+    app.dom.statsOverlay.classList.toggle("hidden", !app.ui.overlayStatsOpen);
+    app.dom.statsOverlay.setAttribute("aria-hidden", app.ui.overlayStatsOpen ? "false" : "true");
+    if (!app.ui.overlayStatsOpen) {
+      return;
+    }
+
+    app.dom.statsContent.innerHTML = renderEmpireStatsPopup();
+  }
+
+  function renderEmpireStatsPopup() {
+    var alive = app.state.players.filter(function (player) {
+      return !player.defeated;
+    }).length;
+
+    return [
+      '<div class="stats-overview-grid">',
+      intelCard("Galactic Time", formatClock(app.state.clockHours)),
+      intelCard("Next Production", app.state.productionCountdown + "h"),
+      intelCard("Empires Active", alive + " / " + app.state.players.length),
+      "</div>",
+      '<div class="stats-empire-grid">' + app.state.players.slice().sort(function (a, b) {
+        return computePower(app.state, b.id) - computePower(app.state, a.id);
+      }).map(function (player) {
+        return renderEmpireStatsCard(player);
+      }).join("") + "</div>"
+    ].join("");
+  }
+
+  function renderEmpireStatsCard(player) {
+    var stats = player.stats || computePlayerStats(app.state, player.id);
+    var creditsCycle = economyIncomePerCycle(player, stats);
+    var shipsCycle = shipsProducedPerCycle(player, stats);
+    var researchCycle = researchProducedPerCycle(player, stats);
+    var researchTick = researchProducedPerTick(player, stats);
+    return [
+      '<div class="selection-card empire-stats-card">',
+      '<div class="empire-stats-header">',
+      '<div class="empire-stats-title"><span class="empire-color-chip" style="background:' + escapeHtml(player.color) + '; box-shadow: 0 0 0 1px ' + escapeHtml(hexToRgba(player.color, 0.32)) + ';"></span><div><strong>' + escapeHtml(player.name) + '</strong><span class="selection-meta">' + (player.defeated ? "Defeated" : "Operational") + " - " + escapeHtml(describeResearchPlan(player)) + '</span></div></div>',
+      '<span class="pill-tag">' + computePower(app.state, player.id) + " pts</span>",
+      "</div>",
+      '<div class="metrics-grid">',
+      metricBlock("Stars", stats.stars),
+      metricBlock("Ships", stats.ships),
+      metricBlock("Carriers", stats.carriers),
+      metricBlock("Economy", stats.economy),
+      metricBlock("Industry", stats.industry),
+      metricBlock("Science", stats.science),
+      "</div>",
+      '<div class="stats-line-list">',
+      statsLine("Credits", formatRate(creditsCycle / PRODUCTION_CYCLE_HOURS) + " / tick", creditsCycle + " / cycle"),
+      statsLine("Ships", formatRate(shipsCycle / PRODUCTION_CYCLE_HOURS) + " / tick", shipsCycle + " / cycle"),
+      statsLine("Research", formatRate(researchTick) + " / tick", formatRate(researchCycle) + " / cycle"),
+      statsLine("Research Progress", formatResearchProgress(player.researchProgress) + " / " + researchCost(player.tech[player.researchFocus]), "Toward " + titleCase(player.researchFocus)),
+      "</div>",
+      '<div class="tech-pill-row">' + TECHS.map(function (tech) {
+        return '<span class="pill-tag">' + tech.name.charAt(0) + String(player.tech[tech.id]) + "</span>";
+      }).join("") + "</div>",
       "</div>"
     ].join("");
   }
@@ -1057,14 +1413,15 @@
 
   function renderOverviewTab() {
     var humanStats = app.state.players[HUMAN_PLAYER_ID].stats;
+    var human = getPlayer(app.state, HUMAN_PLAYER_ID);
     app.dom.tabContent.innerHTML = [
       '<div class="intel-grid">' +
         intelCard("Production", app.state.productionCountdown + "h to next cycle") +
-        intelCard("Research", titleCase(getPlayer(app.state, HUMAN_PLAYER_ID).researchFocus)) +
+        intelCard("Research", describeResearchPlan(human)) +
         intelCard("Range", hyperspaceRange(getPlayer(app.state, HUMAN_PLAYER_ID))) +
         intelCard("Scan", scanningRange(getPlayer(app.state, HUMAN_PLAYER_ID))) +
       "</div>",
-      '<div class="selection-card"><strong class="selection-title">Situation</strong><div class="selection-meta">You control ' + humanStats.stars + " stars with " + humanStats.ships + " ships total. Expand into neutral systems, protect your gate network, and keep research rolling every production cycle.</div></div>",
+      '<div class="selection-card"><strong class="selection-title">Situation</strong><div class="selection-meta">You control ' + humanStats.stars + " stars with " + humanStats.ships + " ships total. Expand into neutral systems, protect your gate network, and keep research rolling every hour.</div></div>",
       '<div class="selection-card"><strong class="selection-title">Recent Orders</strong>' +
         app.state.messages.slice(0, 4).map(function (entry) {
           return '<div class="log-entry"><div class="log-time">' + escapeHtml(formatClock(entry.hour)) + "</div><div>" + escapeHtml(entry.text) + "</div></div>";
@@ -1075,15 +1432,29 @@
 
   function renderTechTab() {
     var player = getPlayer(app.state, HUMAN_PLAYER_ID);
-    app.dom.tabContent.innerHTML = TECHS.map(function (tech) {
+    var stats = player.stats || computePlayerStats(app.state, HUMAN_PLAYER_ID);
+    var researchPerTick = researchProducedPerTick(player, stats);
+    var researchPerCycle = researchProducedPerCycle(player, stats);
+    app.dom.tabContent.innerHTML = [
+      '<div class="selection-card"><strong class="selection-title">Research Control</strong><div class="selection-meta">Active: ' + escapeHtml(titleCase(player.researchFocus)) + ' - Next queued: ' + escapeHtml(player.queuedResearchFocus ? titleCase(player.queuedResearchFocus) : "None") + '</div><div class="selection-meta">Rate: ' + escapeHtml(formatRate(researchPerTick)) + ' / tick - ' + escapeHtml(formatRate(researchPerCycle)) + ' / cycle</div></div>',
+      TECHS.map(function (tech) {
       var level = player.tech[tech.id];
       var focus = player.researchFocus === tech.id;
+      var queued = player.queuedResearchFocus === tech.id;
       var cost = researchCost(level);
       var progress = focus ? Math.min(100, Math.round(player.researchProgress / cost * 100)) : 0;
+      var status = focus ? "Active research" : queued ? "Queued next" : "Next cost " + cost;
+      var queueAction = "";
+      if (!focus) {
+        queueAction = queued
+          ? '<button class="action-btn" data-action="clear-research-queue" data-tech="' + tech.id + '">Clear Queue</button>'
+          : '<button class="action-btn" data-action="queue-research" data-tech="' + tech.id + '">Queue Next</button>';
+      }
       return '<div class="tech-row"><strong>' + escapeHtml(tech.name) + " - L" + level + '</strong><div class="selection-meta">' + escapeHtml(tech.description) + '</div>' +
         (focus ? '<div class="progress-track"><div class="progress-fill" style="width:' + progress + '%"></div></div>' : "") +
-        '<div class="tech-actions"><span class="pill-tag">' + (focus ? "Active research" : "Next cost " + cost) + '</span><button class="action-btn ' + (focus ? "" : "primary") + '" data-action="set-research" data-tech="' + tech.id + '">' + (focus ? "Researching" : "Focus") + "</button></div></div>";
-    }).join("");
+        '<div class="tech-actions"><span class="pill-tag">' + status + '</span><button class="action-btn ' + (focus ? "" : "primary") + '" data-action="set-research" data-tech="' + tech.id + '"' + (focus ? " disabled" : "") + '>' + (focus ? "Researching" : "Focus Now") + "</button>" + queueAction + "</div></div>";
+      }).join("")
+    ].join("");
   }
 
   function renderDiplomacyTab() {
@@ -1242,6 +1613,7 @@
       var visible = !!app.state.visibility[star.id];
       var owner = star.ownerId !== null ? getPlayer(app.state, star.ownerId) : null;
       var color = owner ? owner.color : "#90a2b7";
+      var localStrength = totalDefendingShipsAtStar(app.state, star);
       var radius = Math.max(4, 5.2 + projected.scale * 0.42 + (star.homeworld ? 1.2 : 0));
 
       ctx.save();
@@ -1274,10 +1646,10 @@
       }
 
       if (visible) {
-        drawStarStrengthMeter(ctx, projected.x, projected.y + radius + 8, star.ships, color);
+        drawStarStrengthMeter(ctx, projected.x, projected.y + radius + 8, localStrength, color);
         ctx.fillStyle = "rgba(238, 247, 255, 0.9)";
         ctx.font = "12px 'Segoe UI'";
-        ctx.fillText(star.name + " - " + star.ships, projected.x + radius + 8, projected.y - 8);
+        ctx.fillText(star.name + " - " + localStrength, projected.x + radius + 8, projected.y - 8);
       }
 
       ctx.restore();
@@ -1437,6 +1809,7 @@
       return;
     }
     var action = button.dataset.action;
+    app.ui.forceSelectionRender = true;
 
     if (action === "toggle-pause") {
       app.state.paused = !app.state.paused;
@@ -1454,12 +1827,19 @@
         app.state = normalizeGameState(createNewGame(Date.now()));
         app.ui.routeModeCarrierId = null;
         app.ui.routeOrderDrafts = {};
+        app.ui.overlayStatsOpen = false;
         app.ui.overlayHelpOpen = true;
       }
     } else if (action === "open-help") {
+      app.ui.overlayStatsOpen = false;
       app.ui.overlayHelpOpen = true;
     } else if (action === "close-help") {
       app.ui.overlayHelpOpen = false;
+    } else if (action === "open-stats") {
+      app.ui.overlayHelpOpen = false;
+      app.ui.overlayStatsOpen = true;
+    } else if (action === "close-stats") {
+      app.ui.overlayStatsOpen = false;
     } else if (action === "set-tab") {
       app.ui.activeTab = button.dataset.tab;
     } else if (action === "select-star") {
@@ -1494,8 +1874,14 @@
       launchCarrierIfPossible(app.state, getCarrier(app.state, Number(button.dataset.id)));
     } else if (action === "clear-route") {
       clearCarrierRoute(Number(button.dataset.id));
+    } else if (action === "remove-waypoint") {
+      removeWaypoint(Number(button.dataset.id), Number(button.dataset.index));
     } else if (action === "set-research") {
-      getPlayer(app.state, HUMAN_PLAYER_ID).researchFocus = button.dataset.tech;
+      setResearchFocus(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
+    } else if (action === "queue-research") {
+      queueResearchFocus(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
+    } else if (action === "clear-research-queue") {
+      clearResearchQueue(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
     } else if (action === "set-relation") {
       humanSetRelation(Number(button.dataset.id), button.dataset.relation);
     } else if (action === "send-credits") {
@@ -1654,6 +2040,14 @@
     app.ui.routeModeCarrierId = null;
   }
 
+  function removeWaypoint(carrierId, index) {
+    var carrier = getCarrier(app.state, carrierId);
+    if (!carrier || index < 0 || index >= carrier.route.length) {
+      return;
+    }
+    carrier.route.splice(index, 1);
+  }
+
   function launchCarrierIfPossible(state, carrier) {
     if (!carrier || carrier.dockedStarId === null || !carrier.route.length) {
       return;
@@ -1674,7 +2068,8 @@
       toStarId: destinationId,
       totalHours: eta,
       hoursRemaining: eta,
-      order: normalizeWaypointOrder(getWaypointOrder(waypoint))
+      order: normalizeWaypointOrder(getWaypointOrder(waypoint)),
+      finalTickDistance: distanceBetweenStars(getStar(state, originId), getStar(state, destinationId)) / eta
     };
     carrier.dockedStarId = null;
     state.messages.unshift(makeMessage(state.clockHours, carrier.name + " launched for " + getStar(state, destinationId).name + "."));
@@ -1963,13 +2358,21 @@
 
     state.messages = state.messages || [];
     state.visibility = state.visibility || {};
+    state.players = state.players || [];
     state.carriers = state.carriers || [];
     state.nextCarrierId = state.nextCarrierId || 1;
+
+    state.players.forEach(function (player) {
+      player.researchFocus = isValidTechId(player.researchFocus) ? player.researchFocus : TECHS[0].id;
+      player.queuedResearchFocus = isValidTechId(player.queuedResearchFocus) && player.queuedResearchFocus !== player.researchFocus ? player.queuedResearchFocus : null;
+      player.researchProgress = sanitizeResearchProgress(player.researchProgress);
+    });
 
     state.carriers.forEach(function (carrier) {
       carrier.route = normalizeRoute(carrier.route);
       if (carrier.transit) {
         carrier.transit.order = normalizeWaypointOrder(carrier.transit.order);
+        carrier.transit.finalTickDistance = carrier.transit.finalTickDistance || 0;
       }
       if (carrier.id >= state.nextCarrierId) {
         state.nextCarrierId = carrier.id + 1;
@@ -2074,6 +2477,26 @@
     return type === "none" || type === "drop_all" || type === "collect_all" || type === "drop_amount" || type === "collect_amount" || type === "garrison";
   }
 
+  function syncWaypointAmountFieldDisabled(scope, carrierId, index, orderType) {
+    var suffix = scope === "route" ? carrierId + "-" + index : String(carrierId);
+    var fieldId = scope === "route" ? "routeWaypointAmount-" + suffix : "waypointOrderAmount-" + suffix;
+    var amountField = document.getElementById(fieldId);
+    if (!amountField) {
+      return;
+    }
+    amountField.disabled = !waypointOrderUsesAmount(orderType);
+  }
+
+  function describeStarConflict(state, star) {
+    if (!starHasCombat(state, star)) {
+      return "None";
+    }
+
+    var defenders = defenderTeamOwners(state, star);
+    var attackers = attackerTeamOwners(state, star, defenders);
+    return defenders.length + " vs " + attackers.length;
+  }
+
   function getStar(state, id) {
     var i;
     for (i = 0; i < state.stars.length; i += 1) {
@@ -2136,6 +2559,36 @@
     }).length;
   }
 
+  function dockedCarriersAtStar(state, starId, ownerId) {
+    return state.carriers.filter(function (carrier) {
+      return carrier.dockedStarId === starId && (ownerId === undefined || carrier.ownerId === ownerId);
+    });
+  }
+
+  function dockedCarrierShipsAtStar(state, starId, ownerId) {
+    return dockedCarriersAtStar(state, starId, ownerId).reduce(function (sum, carrier) {
+      return sum + carrier.ships;
+    }, 0);
+  }
+
+  function totalDefendingShipsAtStar(state, star) {
+    if (star.ownerId === null) {
+      return star.ships;
+    }
+    return star.ships + dockedCarrierShipsAtStar(state, star.id, star.ownerId);
+  }
+
+  function clearDockedCarriersForOwner(state, starId, ownerId) {
+    if (ownerId === null || ownerId === undefined) {
+      return;
+    }
+    var carriers = dockedCarriersAtStar(state, starId, ownerId).slice();
+    var i;
+    for (i = 0; i < carriers.length; i += 1) {
+      destroyCarrier(state, carriers[i].id, carriers[i].name + " was lost when " + getStar(state, starId).name + " fell.");
+    }
+  }
+
   function computePlayerStats(state, playerId) {
     var stars = ownedStarsFor(state, playerId);
     var carriers = carriersForOwner(state, playerId);
@@ -2171,6 +2624,22 @@
       techPower += player.tech[tech.id];
     });
     return Math.round(stats.ships + stats.industry * 4 + stats.economy * 2 + techPower * 8);
+  }
+
+  function economyIncomePerCycle(player, stats) {
+    return stats.economy * (6 + player.tech.banking * 2);
+  }
+
+  function shipsProducedPerCycle(player, stats) {
+    return stats.industry * (2 + player.tech.manufacturing);
+  }
+
+  function researchProducedPerCycle(player, stats) {
+    return stats.science * (2 + player.tech.experimentation);
+  }
+
+  function researchProducedPerTick(player, stats) {
+    return researchProducedPerCycle(player, stats) / PRODUCTION_CYCLE_HOURS;
   }
 
   function travelHours(state, ownerId, fromId, toId) {
@@ -2398,6 +2867,47 @@
     var cleaned = hex.replace("#", "");
     var bigint = parseInt(cleaned, 16);
     return "rgba(" + (bigint >> 16 & 255) + ", " + (bigint >> 8 & 255) + ", " + (bigint & 255) + ", " + alpha + ")";
+  }
+
+  function formatRate(value) {
+    if (Math.abs(value - Math.round(value)) < 0.001) {
+      return String(Math.round(value));
+    }
+    return value.toFixed(value >= 10 ? 1 : 2);
+  }
+
+  function formatResearchProgress(value) {
+    return formatRate(sanitizeResearchProgress(value));
+  }
+
+  function sanitizeResearchProgress(value) {
+    var parsed = Number(value);
+    if (!isFinite(parsed) || parsed < 0) {
+      return 0;
+    }
+    return parsed;
+  }
+
+  function isValidTechId(techId) {
+    return TECHS.some(function (tech) {
+      return tech.id === techId;
+    });
+  }
+
+  function describeResearchPlan(player) {
+    var description = titleCase(player.researchFocus) + " focus";
+    if (player.queuedResearchFocus) {
+      description += " -> " + titleCase(player.queuedResearchFocus) + " queued";
+    }
+    return description;
+  }
+
+  function describeResearchStatus(player) {
+    return titleCase(player.researchFocus) + " " + formatResearchProgress(player.researchProgress) + " / " + researchCost(player.tech[player.researchFocus]) + (player.queuedResearchFocus ? " -> " + titleCase(player.queuedResearchFocus) : "");
+  }
+
+  function statsLine(label, tickValue, cycleValue) {
+    return '<div class="stats-line"><span class="small-print">' + escapeHtml(label) + '</span><strong>' + escapeHtml(tickValue) + '</strong><span class="selection-meta">' + escapeHtml(cycleValue) + "</span></div>";
   }
 
   function metricBlock(label, value) {

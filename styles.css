@@ -466,6 +466,10 @@ select {
   overflow: auto;
 }
 
+.stats-overlay-card {
+  width: min(1120px, 100%);
+}
+
 .help-copy p {
   color: var(--text);
   line-height: 1.56;
@@ -514,6 +518,73 @@ select {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.route-waypoint-card,
+.empire-stats-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.route-waypoint-header,
+.empire-stats-header,
+.empire-stats-title,
+.stats-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.route-waypoint-header,
+.empire-stats-header {
+  align-items: flex-start;
+}
+
+.empire-color-chip {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.stats-overview-grid,
+.stats-empire-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.stats-overview-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-bottom: 10px;
+}
+
+.stats-empire-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.stats-line-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stats-line {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(5, 14, 25, 0.56);
+  border: 1px solid rgba(150, 221, 255, 0.08);
+}
+
+.stats-line strong {
+  margin-left: auto;
+}
+
+.tech-pill-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .table-like {
@@ -579,6 +650,8 @@ select {
   .help-grid,
   .intel-grid,
   .table-like,
+  .stats-overview-grid,
+  .stats-empire-grid,
   .route-order-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -617,8 +690,22 @@ select {
   .help-grid,
   .intel-grid,
   .table-like,
+  .stats-overview-grid,
+  .stats-empire-grid,
   .route-order-grid {
     grid-template-columns: 1fr;
+  }
+
+  .stats-line,
+  .route-waypoint-header,
+  .empire-stats-header,
+  .empire-stats-title {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .stats-line strong {
+    margin-left: 0;
   }
 
   .toast {
