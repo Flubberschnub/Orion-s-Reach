@@ -15,6 +15,7 @@ import {
   describeCarrierLocation,
   describeWaypointOrder,
   dockedCarriersAtStar,
+  effectiveNaturalResources,
   gateCost,
   getCarrier,
   getPlayer,
