@@ -36,6 +36,43 @@ export function upgradeSelectedStar(state, starId, field) {
   state.messages.unshift(makeMessage(state.clockHours, star.name + " upgraded " + titleCase(field) + " to " + star[field] + "."));
 }
 
+export function batchUpgradeSelectedStar(state, starId, field, budget) {
+  const star = getStar(state, starId);
+  const human = getPlayer(state, HUMAN_PLAYER_ID);
+  if (!star || !canUpgradeStar(human, star, field)) {
+    showToast("You can only upgrade stars you own.");
+    return;
+  }
+
+  const spendCap = Math.max(0, Math.min(human.credits, Math.floor(Number(budget) || 0)));
+  if (spendCap <= 0) {
+    showToast("Enter a batch-upgrade budget above zero.");
+    return;
+  }
+
+  let spent = 0;
+  let purchased = 0;
+  while (true) {
+    const cost = upgradeCost(star, field, human);
+    if (spent + cost > spendCap || human.credits < cost) {
+      break;
+    }
+    human.credits -= cost;
+    spent += cost;
+    purchased += 1;
+    star[field] += 1;
+  }
+
+  if (purchased <= 0) {
+    showToast("No " + field + " upgrades fit within that budget.");
+    return;
+  }
+
+  const summary = star.name + " batch upgraded " + titleCase(field) + " by " + purchased + " for " + spent + " credits.";
+  state.messages.unshift(makeMessage(state.clockHours, summary));
+  showToast(summary);
+}
+
 export function buildGate(state, starId) {
   const star = getStar(state, starId);
   const human = getPlayer(state, HUMAN_PLAYER_ID);

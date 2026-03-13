@@ -331,11 +331,18 @@ export function ensureSelectionIsValid(state) {
   if (!state.selection) {
     return;
   }
-  if (state.selection.type === "star" && !getStar(state, state.selection.id)) {
-    state.selection = null;
+  if (state.selection.type === "star") {
+    const star = getStar(state, state.selection.id);
+    if (!star || !state.visibility[state.selection.id]) {
+      state.selection = null;
+    }
+    return;
   }
-  if (state.selection.type === "carrier" && !getCarrier(state, state.selection.id)) {
-    state.selection = null;
+  if (state.selection.type === "carrier") {
+    const carrier = getCarrier(state, state.selection.id);
+    if (!carrier || (carrier.ownerId !== HUMAN_PLAYER_ID && !isCarrierVisible(state, carrier))) {
+      state.selection = null;
+    }
   }
 }
 

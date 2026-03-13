@@ -11,6 +11,7 @@ export const app = {
     dirty: true,
     forceSelectionRender: false,
     routeOrderDrafts: {},
+    batchUpgradeBudgets: {},
     layout: {
       leftCollapsed: false,
       rightCollapsed: false,

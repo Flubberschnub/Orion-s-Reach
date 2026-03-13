@@ -227,7 +227,9 @@ function drawStars(ctx, camera) {
     }
 
     ctx.restore();
-    app.ui.hitTargets.push({ type: "star", id: star.id, x: projected.x, y: projected.y, radius: radius + 9, depth: projected.depth });
+    if (visible) {
+      app.ui.hitTargets.push({ type: "star", id: star.id, x: projected.x, y: projected.y, radius: radius + 9, depth: projected.depth });
+    }
   });
 }
 
@@ -253,9 +255,10 @@ function drawCarriers(ctx, camera) {
     const projected = entry.projected;
     const owner = getPlayer(app.state, carrier.ownerId);
     const size = 7 + Math.min(6, carrier.ships * 0.3);
+    const visible = carrier.ownerId === HUMAN_PLAYER_ID || isCarrierVisible(app.state, carrier);
 
     ctx.save();
-    ctx.globalAlpha = carrier.ownerId === HUMAN_PLAYER_ID || isCarrierVisible(app.state, carrier) ? 0.96 : 0.14;
+    ctx.globalAlpha = visible ? 0.96 : 0.14;
     ctx.translate(projected.x, projected.y);
     ctx.fillStyle = owner.color;
     ctx.beginPath();
@@ -272,7 +275,9 @@ function drawCarriers(ctx, camera) {
     }
     ctx.restore();
 
-    app.ui.hitTargets.push({ type: "carrier", id: carrier.id, x: projected.x, y: projected.y, radius: size + 8, depth: projected.depth });
+    if (visible) {
+      app.ui.hitTargets.push({ type: "carrier", id: carrier.id, x: projected.x, y: projected.y, radius: size + 8, depth: projected.depth });
+    }
   });
 }
 

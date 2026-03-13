@@ -227,6 +227,7 @@ function renderStarSelection(star) {
       actionButton("build-carrier", "New Carrier " + carrierCost(), { id: star.id }, true)
     ].join("")
     : "";
+  const batchBudget = escapeHtml(getBatchUpgradeBudgetValue(star.id));
 
   return [
     '<div class="selection-card">',
@@ -243,11 +244,37 @@ function renderStarSelection(star) {
     metricBlock("Conflict", describeStarConflict(app.state, star)),
     '</div>',
     canManage ? '<div class="action-grid">' + actions + '</div>' : '',
+    canManage ? renderBatchUpgradePanel(star, human, batchBudget) : '',
     dockedCarriers.length ? '<div class="mini-list"><span class="small-print">Docked carriers</span>' + dockedCarriers.map((carrier) => {
       return '<button class="list-btn" data-action="select-carrier" data-id="' + carrier.id + '"><strong>' + escapeHtml(carrier.name) + '</strong><span class="meta">' + carrier.ships + ' ships</span></button>';
     }).join("") + '</div>' : '<div class="selection-meta">No carriers docked here.</div>',
     '</div>'
   ].join("");
+}
+
+function renderBatchUpgradePanel(star, human, budgetValue) {
+  return [
+    '<div class="selection-card">',
+    '<strong class="selection-title">Batch Infrastructure</strong>',
+    '<div class="selection-meta">Enter a credit budget, then buy the cheapest available points for one infrastructure type until the next point exceeds the remaining budget.</div>',
+    '<div class="route-order-grid">',
+    '<label class="field-stack grid-span-full"><span class="small-print">Spend up to</span><input class="field-input" data-field="batch-upgrade-budget" data-id="' + star.id + '" id="batchUpgradeBudget-' + star.id + '" type="number" min="0" step="1" value="' + budgetValue + '"></label>',
+    '<div class="selection-meta grid-span-full">Current next costs: Economy ' + upgradeCost(star, "economy", human) + ' | Industry ' + upgradeCost(star, "industry", human) + ' | Science ' + upgradeCost(star, "science", human) + '.</div>',
+    '</div>',
+    '<div class="action-grid">',
+    actionButton("batch-upgrade-star", "Batch Economy", { id: star.id, field: "economy" }, true),
+    actionButton("batch-upgrade-star", "Batch Industry", { id: star.id, field: "industry" }, true),
+    actionButton("batch-upgrade-star", "Batch Science", { id: star.id, field: "science" }, true),
+    '</div>',
+    '</div>'
+  ].join("");
+}
+
+function getBatchUpgradeBudgetValue(starId) {
+  if (Object.prototype.hasOwnProperty.call(app.ui.batchUpgradeBudgets, starId)) {
+    return app.ui.batchUpgradeBudgets[starId];
+  }
+  return "100";
 }
 
 function renderCarrierSelection(carrier) {

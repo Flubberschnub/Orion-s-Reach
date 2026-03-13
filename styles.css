@@ -497,6 +497,10 @@ select {
   gap: 6px;
 }
 
+.grid-span-full {
+  grid-column: 1 / -1;
+}
+
 .field-input {
   width: 100%;
   padding: 10px 12px;

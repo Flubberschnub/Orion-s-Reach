@@ -16,6 +16,7 @@ import {
   waypointOrderUsesAmount
 } from "../game/model.js";
 import {
+  batchUpgradeSelectedStar,
   buildCarrier,
   buildGate,
   clearCarrierRoute,
@@ -76,6 +77,11 @@ function handleFieldInput(event) {
       draft.amount = sanitizeWholeNumber(event.target.value);
     }
     app.ui.dirty = true;
+    return;
+  }
+
+  if (field === "batch-upgrade-budget") {
+    app.ui.batchUpgradeBudgets[Number(event.target.dataset.id)] = event.target.value;
     return;
   }
 
@@ -144,6 +150,7 @@ function handleActionClick(event) {
       app.state = normalizeGameState(createNewGame(Date.now()));
       app.ui.routeModeCarrierId = null;
       app.ui.routeOrderDrafts = {};
+      app.ui.batchUpgradeBudgets = {};
       app.ui.overlayStatsOpen = false;
       app.ui.overlayHelpOpen = true;
     }
@@ -176,6 +183,12 @@ function handleActionClick(event) {
     centerCurrentSelection();
   } else if (action === "upgrade-star") {
     upgradeSelectedStar(app.state, Number(button.dataset.id), button.dataset.field);
+  } else if (action === "batch-upgrade-star") {
+    const starId = Number(button.dataset.id);
+    const budgetField = document.getElementById("batchUpgradeBudget-" + starId);
+    const budget = sanitizeWholeNumber(budgetField ? budgetField.value : app.ui.batchUpgradeBudgets[starId]);
+    app.ui.batchUpgradeBudgets[starId] = String(budget);
+    batchUpgradeSelectedStar(app.state, starId, button.dataset.field, budget);
   } else if (action === "build-gate") {
     buildGate(app.state, Number(button.dataset.id));
   } else if (action === "build-carrier") {
