@@ -10,11 +10,14 @@ from urllib.parse import parse_qs, urlparse
 
 from server.game_logic import (
     CommandError,
+    MAX_PLAYER_COUNT,
+    MIN_PLAYER_COUNT,
     REAL_MS_PER_GAME_HOUR,
     advance_game_hour,
     apply_command,
     create_new_game,
     create_perspective_mapping,
+    sanitize_player_count,
     serialize_state_for_player,
     set_player_control,
     update_player_stats,
@@ -27,10 +30,11 @@ HOST_ONLY_COMMANDS = {'toggle_pause', 'set_speed', 'advance_24', 'new_game'}
 
 
 class Room:
-    def __init__(self, room_id):
+    def __init__(self, room_id, player_count):
         self.room_id = room_id
         self.lock = threading.Lock()
-        self.state = create_new_game(int(time.time() * 1000))
+        self.player_count = sanitize_player_count(player_count)
+        self.state = create_new_game(int(time.time() * 1000), player_count=self.player_count, start_paused=True)
         update_player_stats(self.state)
         self.participants = {}
         self.subscribers = {}
@@ -42,12 +46,28 @@ class Room:
         taken = {participant['playerId'] for participant in self.participants.values() if participant['playerId'] is not None}
         return [player_id for player_id in range(len(self.state['players'])) if player_id not in taken]
 
+    def describe_locked(self):
+        return {
+            'roomId': self.room_id,
+            'playerCount': len(self.state['players']),
+            'starCount': len(self.state['stars']),
+            'occupiedSlots': len([participant for participant in self.participants.values() if participant['playerId'] is not None]),
+            'openSlots': len(self._free_player_ids()),
+            'paused': bool(self.state['paused']),
+            'running': bool(self.state['running']),
+        }
+
+    def describe(self):
+        with self.lock:
+            return self.describe_locked()
+
     def _apply_assignments_locked(self):
         for player in self.state['players']:
             set_player_control(self.state, player['id'], False)
         for participant in self.participants.values():
             if participant['playerId'] is not None:
                 set_player_control(self.state, participant['playerId'], True)
+                self.state['players'][participant['playerId']]['name'] = participant['name']
 
     def _snapshot_for_locked(self, participant):
         return {
@@ -56,6 +76,7 @@ class Room:
             'roomId': self.room_id,
             'host': participant['host'],
             'playerName': participant['name'],
+            'config': self.describe_locked(),
             'state': serialize_state_for_player(self.state, participant['playerId']),
         }
 
@@ -80,7 +101,7 @@ class Room:
                 elif free_slots:
                     player_id = free_slots[0]
                 else:
-                    raise CommandError('This room is full. Restart the room or choose a different room code.')
+                    raise CommandError('This room is full. Choose a different room code or create a larger room.')
                 participant = {
                     'token': token,
                     'name': name,
@@ -132,7 +153,7 @@ class Room:
                 raise CommandError('Only the room host can use that control.')
             if command == 'new_game':
                 seed = int((payload or {}).get('seed') or time.time() * 1000)
-                self.state = create_new_game(seed)
+                self.state = create_new_game(seed, player_count=self.player_count, start_paused=True)
                 self.accumulator_ms = 0.0
                 self.last_tick = time.monotonic()
                 self._apply_assignments_locked()
@@ -169,12 +190,12 @@ class RoomManager:
         self.lock = threading.Lock()
         self.rooms = {}
 
-    def get_or_create(self, room_id):
+    def create_room(self, room_id, player_count):
         with self.lock:
-            room = self.rooms.get(room_id)
-            if room is None:
-                room = Room(room_id)
-                self.rooms[room_id] = room
+            if room_id in self.rooms:
+                raise CommandError('That room code is already in use.')
+            room = Room(room_id, player_count)
+            self.rooms[room_id] = room
             return room
 
     def get(self, room_id):
@@ -202,6 +223,15 @@ def sanitize_name(value):
     return value[:32] or 'Commander'
 
 
+def sanitize_empire_choice(value):
+    if value is None or value == '':
+        return None
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return None
+
+
 class OrionRequestHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -209,7 +239,10 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == '/api/status':
-            self.send_json({'ok': True, 'multiplayer': True})
+            self.send_json({'ok': True, 'multiplayer': True, 'minPlayers': MIN_PLAYER_COUNT, 'maxPlayers': MAX_PLAYER_COUNT})
+            return
+        if parsed.path == '/api/room-info':
+            self.handle_room_info(parsed)
             return
         if parsed.path == '/api/stream':
             self.handle_stream(parsed)
@@ -218,6 +251,9 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == '/api/create-room':
+            self.handle_create_room()
+            return
         if parsed.path == '/api/join':
             self.handle_join()
             return
@@ -242,6 +278,24 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def handle_create_room(self):
+        try:
+            payload = self.read_json()
+            room_id = sanitize_room_id(payload.get('room'))
+            player_count = sanitize_player_count(payload.get('playerCount'))
+            room = MANAGER.create_room(room_id, player_count)
+            self.send_json({'ok': True, 'room': room.describe()})
+        except CommandError as error:
+            self.send_json({'ok': False, 'error': str(error)}, status=HTTPStatus.BAD_REQUEST)
+
+    def handle_room_info(self, parsed):
+        room_id = sanitize_room_id(parse_qs(parsed.query).get('room', ['default'])[0])
+        room = MANAGER.get(room_id)
+        if room is None:
+            self.send_json({'ok': False, 'error': 'That room does not exist.'}, status=HTTPStatus.NOT_FOUND)
+            return
+        self.send_json({'ok': True, 'room': room.describe()})
+
     def handle_join(self):
         try:
             payload = self.read_json()
@@ -249,10 +303,11 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
             token = payload.get('token') or ''
             if not token:
                 raise CommandError('A client token is required.')
+            room = MANAGER.get(room_id)
+            if room is None:
+                raise CommandError('That room does not exist. Ask the host to create it first.')
             name = sanitize_name(payload.get('name'))
-            desired_empire = payload.get('empire')
-            desired_empire = int(desired_empire) if desired_empire is not None else None
-            room = MANAGER.get_or_create(room_id)
+            desired_empire = sanitize_empire_choice(payload.get('empire'))
             snapshot = room.join(token, name, desired_empire)
             self.send_json({'ok': True, 'snapshot': snapshot})
         except CommandError as error:

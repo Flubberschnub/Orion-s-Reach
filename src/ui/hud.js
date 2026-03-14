@@ -106,7 +106,8 @@ function describeNetworkStatus() {
   }
   const role = app.net.host ? "Host" : "Client";
   const status = app.net.connected ? role : "Reconnecting";
-  return "Room " + app.net.roomId + " - " + status;
+  const scale = app.net.playerCount ? ' - ' + app.net.playerCount + 'p' : '';
+  return "Room " + app.net.roomId + scale + " - " + status;
 }
 
 function updateMultiplayerControls() {

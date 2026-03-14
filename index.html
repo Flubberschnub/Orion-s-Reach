@@ -7,10 +7,83 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="app-shell" id="appShell">
+  <div class="app-shell" id="appShell" data-start-screen="closed">
     <canvas id="galaxyCanvas" aria-label="3D galaxy map"></canvas>
     <div class="ambient-glow ambient-left"></div>
     <div class="ambient-glow ambient-right"></div>
+
+    <section id="startScreen" class="start-screen hidden" aria-hidden="true">
+      <div class="start-screen-panel panel chrome">
+        <div class="start-hero">
+          <div class="start-badge">Server-Authoritative Multiplayer</div>
+          <h2>Command Orion's Reach together.</h2>
+          <p>Create a room with a larger galaxy, invite your commanders, or rejoin an existing campaign with your name and room code.</p>
+        </div>
+
+        <div class="start-identity">
+          <label class="field-stack">
+            <span class="small-print">Commander Name</span>
+            <input class="field-input start-input" id="commanderName" type="text" maxlength="32" autocomplete="nickname" placeholder="Commander">
+          </label>
+          <div class="start-note">
+            Your name is used when you claim an empire in a room. New multiplayer rooms start paused so everyone can join before the host begins.
+          </div>
+        </div>
+
+        <div id="startNotice" class="start-notice hidden" data-tone="info"></div>
+
+        <div class="start-grid">
+          <form id="hostRoomForm" class="start-card">
+            <div class="start-card-header">
+              <span class="eyebrow">Host</span>
+              <strong>Start a New Room</strong>
+            </div>
+            <label class="field-stack">
+              <span class="small-print">Room Code</span>
+              <div class="start-inline-field">
+                <input class="field-input start-input" id="hostRoomCode" type="text" maxlength="24" autocomplete="off" placeholder="ROOM42">
+                <button class="micro-btn" id="hostRoomRefreshBtn" type="button">Randomize</button>
+              </div>
+            </label>
+            <label class="field-stack">
+              <span class="small-print">Commanders</span>
+              <input class="start-range" id="hostPlayerCount" type="range" min="2" max="24" step="1" value="6">
+            </label>
+            <div class="start-metrics">
+              <div class="start-metric">
+                <span class="small-print">Lobby Size</span>
+                <strong id="hostPlayerCountValue">6 players</strong>
+              </div>
+              <div class="start-metric">
+                <span class="small-print">Galaxy Size</span>
+                <strong id="hostStarCount">54 stars</strong>
+              </div>
+            </div>
+            <button class="action-btn primary start-submit" type="submit">Create Room</button>
+          </form>
+
+          <form id="joinRoomForm" class="start-card">
+            <div class="start-card-header">
+              <span class="eyebrow">Join</span>
+              <strong>Enter an Existing Room</strong>
+            </div>
+            <label class="field-stack">
+              <span class="small-print">Room Code</span>
+              <input class="field-input start-input" id="joinRoomCode" type="text" maxlength="24" autocomplete="off" placeholder="ROOM42">
+            </label>
+            <div class="start-note">
+              Joining picks the next open empire slot automatically. You can still use a direct room URL if you already have one.
+            </div>
+            <button class="action-btn primary start-submit" type="submit">Join Room</button>
+          </form>
+        </div>
+
+        <div class="start-footer">
+          <button class="chrome-btn" id="localSkirmishBtn" type="button">Local Skirmish</button>
+          <span class="small-print">Use this for the original single-player sandbox without connecting to a room.</span>
+        </div>
+      </div>
+    </section>
 
     <header class="topbar panel chrome" id="topbar">
       <div class="brand-block">

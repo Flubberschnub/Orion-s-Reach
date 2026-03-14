@@ -9,6 +9,8 @@ export const app = {
     token: null,
     playerName: null,
     host: false,
+    playerCount: 0,
+    starCount: 0,
     stream: null,
     seq: 0
   },
@@ -17,6 +19,7 @@ export const app = {
     overlayHelpOpen: false,
     overlayStatsOpen: false,
     overlayInfraOpen: false,
+    startScreenOpen: false,
     routeModeCarrierId: null,
     toastTimer: 0,
     dirty: true,

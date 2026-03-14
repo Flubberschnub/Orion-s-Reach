@@ -1,12 +1,13 @@
 import { app } from './core/app-context.js';
 import { REAL_MS_PER_GAME_HOUR } from './core/config.js';
 import { showToast } from './core/feedback.js';
-import { startMultiplayer } from './core/network.js';
+import { clearRoomSearchParams, hasRoomJoinConfig, startMultiplayer } from './core/network.js';
 import { createNewGame, ensureSelectionIsValid, getCarrier, loadGame, normalizeGameState, recomputeCaches } from './game/model.js';
 import { advanceGameHour, evaluateVictory } from './game/systems.js';
 import { bindUi } from './input/controller.js';
-import { renderHud } from './ui/hud.js';
 import { buildBackgroundStars, renderScene, resizeCanvas } from './render/scene.js';
+import { closeStartScreen, initStartScreen, openStartScreen } from './ui/start-screen.js';
+import { renderHud } from './ui/hud.js';
 
 window.addEventListener('load', () => {
   init().catch((error) => {
@@ -21,16 +22,44 @@ async function init() {
   app.advanceGameHour = stepGameHour;
   buildBackgroundStars();
   bindUi();
+  initStartScreen();
 
-  const multiplayerState = await startMultiplayer(applyAuthoritativeState);
-  if (multiplayerState) {
-    app.ui.overlayHelpOpen = false;
-  } else {
-    const loaded = loadGame();
-    app.state = normalizeGameState(loaded || createNewGame(Date.now()));
-    app.ui.overlayHelpOpen = !loaded;
-    recomputeCaches(app.state);
-    ensureSelectionIsValid(app.state);
+  const params = new URLSearchParams(window.location.search);
+  const forceLocal = params.get('local') === '1';
+  const wantsMultiplayer = hasRoomJoinConfig();
+  const failedRoom = params.get('room');
+  let multiplayerError = null;
+
+  if (wantsMultiplayer) {
+    try {
+      await startMultiplayer(applyAuthoritativeState);
+      closeStartScreen();
+      app.ui.overlayHelpOpen = false;
+    } catch (error) {
+      console.error(error);
+      multiplayerError = error;
+      clearRoomSearchParams();
+    }
+  }
+
+  if (!app.state) {
+    if (forceLocal) {
+      const loaded = loadGame();
+      app.state = normalizeGameState(loaded || createNewGame(Date.now()));
+      app.ui.overlayHelpOpen = !loaded;
+      recomputeCaches(app.state);
+      ensureSelectionIsValid(app.state);
+      closeStartScreen();
+    } else {
+      preparePreviewState();
+      app.ui.overlayHelpOpen = false;
+      app.ui.overlayStatsOpen = false;
+      app.ui.overlayInfraOpen = false;
+      openStartScreen({
+        message: multiplayerError ? (multiplayerError.message || 'Unable to join that room.') : '',
+        suggestedRoom: failedRoom || ''
+      });
+    }
   }
 
   resizeCanvas();
@@ -64,6 +93,13 @@ function cacheDom() {
   app.dom.waypointBanner = document.getElementById('waypointBanner');
 }
 
+function preparePreviewState() {
+  app.state = normalizeGameState(createNewGame(Date.now()));
+  app.state.paused = true;
+  recomputeCaches(app.state);
+  ensureSelectionIsValid(app.state);
+}
+
 function frame(timestamp) {
   if (!app.ui.frameLast) {
     app.ui.frameLast = timestamp;
@@ -89,7 +125,7 @@ function frame(timestamp) {
   }
 
   renderScene();
-  if (app.ui.dirty) {
+  if (!app.ui.startScreenOpen && app.ui.dirty) {
     renderHud();
     app.ui.dirty = false;
   }

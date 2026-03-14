@@ -1,3 +1,4 @@
+import colorsys
 import copy
 import math
 import time
@@ -41,6 +42,22 @@ WAYPOINT_ORDER_TYPES = {
     'collect_amount',
     'garrison',
 }
+
+DEFAULT_PLAYER_COUNT = 4
+MIN_PLAYER_COUNT = 2
+MAX_PLAYER_COUNT = 24
+STARS_PER_PLAYER = 9
+MIN_STAR_COUNT = 36
+
+EMPIRE_NAME_ADJECTIVES = [
+    'Aurora', 'Crimson', 'Viridian', 'Amber', 'Azure', 'Obsidian', 'Radiant', 'Ivory',
+    'Cinder', 'Celestial', 'Sable', 'Solar', 'Luminous', 'Iron', 'Verdant', 'Storm',
+]
+
+EMPIRE_NAME_NOUNS = [
+    'Combine', 'Dominion', 'League', 'Syndicate', 'Republic', 'Collective', 'Consortium', 'Dynasty',
+    'Enclave', 'Pact', 'Assembly', 'Vanguard', 'Concord', 'Mandate', 'Helix', 'Frontier',
+]
 
 
 class CommandError(Exception):
@@ -361,16 +378,128 @@ def generate_natural_resources(rng):
     return 5 + int(math.floor(rng() * 21))
 
 
-def generate_stars(rng):
+def sanitize_player_count(value):
+    parsed = sanitize_whole_number(value)
+    if parsed <= 0:
+        parsed = DEFAULT_PLAYER_COUNT
+    return int(clamp(parsed, MIN_PLAYER_COUNT, MAX_PLAYER_COUNT))
+
+
+def estimate_star_count(player_count):
+    return max(MIN_STAR_COUNT, sanitize_player_count(player_count) * STARS_PER_PLAYER)
+
+
+def galaxy_scale_for_players(player_count):
+    return max(1.0, math.sqrt(sanitize_player_count(player_count) / DEFAULT_PLAYER_COUNT))
+
+
+def hsl_to_hex(hue, saturation, lightness):
+    red, green, blue = colorsys.hls_to_rgb((hue % 360) / 360.0, lightness, saturation)
+    return '#%02x%02x%02x' % (int(red * 255), int(green * 255), int(blue * 255))
+
+
+def generate_empire_name(index):
+    if index < len(EMPIRES):
+        return EMPIRES[index]['name']
+    combinations = len(EMPIRE_NAME_ADJECTIVES) * len(EMPIRE_NAME_NOUNS)
+    adjective = EMPIRE_NAME_ADJECTIVES[index % len(EMPIRE_NAME_ADJECTIVES)]
+    noun = EMPIRE_NAME_NOUNS[(index // len(EMPIRE_NAME_ADJECTIVES)) % len(EMPIRE_NAME_NOUNS)]
+    cycle = index // combinations
+    return adjective + ' ' + noun + ('' if cycle == 0 else ' ' + str(cycle + 1))
+
+
+def empire_template_for_index(index):
+    if index < len(EMPIRES):
+        return dict(EMPIRES[index])
+    hue = (index * 137.508) % 360
+    return {
+        'name': generate_empire_name(index),
+        'color': hsl_to_hex(hue, 0.76, 0.66),
+        'accent': hsl_to_hex(hue, 0.88, 0.84),
+        'temperament': 0.28 + ((index * 37) % 44) / 100.0,
+    }
+
+
+def create_player_record(index):
+    empire = empire_template_for_index(index)
+    return {
+        'id': index,
+        'name': empire['name'],
+        'color': empire['color'],
+        'accent': empire['accent'],
+        'temperament': empire['temperament'],
+        'isHuman': False,
+        'credits': 80,
+        'tech': {'weapons': 1, 'propulsion': 1, 'scanning': 1, 'terraforming': 1, 'experimentation': 1, 'banking': 1, 'manufacturing': 1},
+        'researchFocus': 'weapons',
+        'queuedResearchFocus': None,
+        'researchProgress': 0,
+        'defeated': False,
+        'trust': {},
+        'relations': {},
+        'stats': None,
+        'homeStarId': None,
+    }
+
+
+def create_star_record(index, x, y, z, rng):
+    return {
+        'id': index,
+        'name': STAR_NAMES[index % len(STAR_NAMES)] + (f" {index - len(STAR_NAMES) + 2}" if index >= len(STAR_NAMES) else ''),
+        'x': x,
+        'y': y,
+        'z': z,
+        'ownerId': None,
+        'ships': 0,
+        'shipProgress': 0,
+        'economy': 0,
+        'industry': 0,
+        'science': 0,
+        'gate': False,
+        'homeworld': False,
+        'invaderOwnerId': None,
+        'invaderShips': 0,
+        'naturalResources': generate_natural_resources(rng),
+    }
+
+
+def homeworld_anchor(index, player_count, scale):
+    angle = -math.pi / 2 + (math.tau * index / player_count)
+    radial_variation = 1 + ((index % 3) - 1) * 0.06
+    return {
+        'x': math.cos(angle) * 470 * scale * radial_variation,
+        'z': math.sin(angle) * 320 * scale * radial_variation,
+    }
+
+
+def generate_stars(rng, player_count, total_stars=None):
+    player_count = sanitize_player_count(player_count)
+    target_stars = max(player_count, sanitize_whole_number(total_stars) or estimate_star_count(player_count))
+    scale = galaxy_scale_for_players(player_count)
+    width = 1300 * scale
+    height = 180 + (scale - 1) * 70
+    depth = 1000 * scale
     stars = []
-    for index in range(36):
+
+    for index in range(player_count):
+        anchor = homeworld_anchor(index, player_count, scale)
+        stars.append(create_star_record(
+            index,
+            anchor['x'] + (rng() - 0.5) * 44,
+            (rng() - 0.5) * min(56, height * 0.32),
+            anchor['z'] + (rng() - 0.5) * 44,
+            rng,
+        ))
+
+    while len(stars) < target_stars:
         while True:
-            x = (rng() - 0.5) * 1300
-            y = (rng() - 0.5) * 180
-            z = (rng() - 0.5) * 1000
+            x = (rng() - 0.5) * width
+            y = (rng() - 0.5) * height
+            z = (rng() - 0.5) * depth
             if not too_close(stars, x, y, z, 120):
                 break
-        stars.append({'id': index, 'name': STAR_NAMES[index % len(STAR_NAMES)] + (f" {index - len(STAR_NAMES) + 2}" if index >= len(STAR_NAMES) else ''), 'x': x, 'y': y, 'z': z, 'ownerId': None, 'ships': 0, 'shipProgress': 0, 'economy': 0, 'industry': 0, 'science': 0, 'gate': False, 'homeworld': False, 'invaderOwnerId': None, 'invaderShips': 0, 'naturalResources': generate_natural_resources(rng)})
+        stars.append(create_star_record(len(stars), x, y, z, rng))
+
     return stars
 
 
@@ -390,9 +519,8 @@ def find_closest_unclaimed_star(stars, x, z):
 
 
 def assign_homeworlds(state):
-    anchors = [{'x': -470, 'z': -310}, {'x': 430, 'z': -270}, {'x': -430, 'z': 280}, {'x': 460, 'z': 300}]
     for index, player in enumerate(state['players']):
-        star = find_closest_unclaimed_star(state['stars'], anchors[index]['x'], anchors[index]['z'])
+        star = state['stars'][index]
         star['ownerId'] = index
         star['homeworld'] = True
         star['ships'] = 24
@@ -414,10 +542,14 @@ def seed_neutral_stars(state):
         star['gate'] = False
 
 
-def create_wormholes(rng, stars):
+def create_wormholes(rng, stars, player_count):
     links = []
     used = set()
-    while len(links) < 5:
+    target_links = max(5, min(len(stars) // 6, sanitize_player_count(player_count) + len(stars) // 24))
+    attempts = 0
+    max_attempts = max(80, target_links * 120)
+    while len(links) < target_links and attempts < max_attempts:
+        attempts += 1
         a = int(math.floor(rng() * len(stars)))
         b = int(math.floor(rng() * len(stars)))
         if a == b or (a, b) in used or (b, a) in used:
@@ -429,18 +561,37 @@ def create_wormholes(rng, stars):
     return links
 
 
-def create_new_game(seed=None):
+def create_new_game(seed=None, player_count=DEFAULT_PLAYER_COUNT, start_paused=False):
     if seed is None:
         seed = int(time.time() * 1000)
+    player_count = sanitize_player_count(player_count)
+    star_count = estimate_star_count(player_count)
     rng = seeded_random(seed)
-    state = {'seed': int(seed), 'running': True, 'paused': False, 'speed': 1, 'clockHours': 0, 'productionCountdown': PRODUCTION_CYCLE_HOURS, 'messages': [], 'selection': None, 'nextCarrierId': 1, 'players': [], 'stars': [], 'carriers': [], 'wormholes': [], 'visibility': {}}
-    for index, empire in enumerate(EMPIRES):
-        state['players'].append({'id': index, 'name': empire['name'], 'color': empire['color'], 'accent': empire['accent'], 'temperament': empire['temperament'], 'isHuman': False, 'credits': 80, 'tech': {'weapons': 1, 'propulsion': 1, 'scanning': 1, 'terraforming': 1, 'experimentation': 1, 'banking': 1, 'manufacturing': 1}, 'researchFocus': 'weapons', 'queuedResearchFocus': None, 'researchProgress': 0, 'defeated': False, 'trust': {}, 'relations': {}, 'stats': None})
+    state = {
+        'seed': int(seed),
+        'running': True,
+        'paused': bool(start_paused),
+        'speed': 1,
+        'clockHours': 0,
+        'productionCountdown': PRODUCTION_CYCLE_HOURS,
+        'messages': [],
+        'selection': None,
+        'nextCarrierId': 1,
+        'players': [],
+        'stars': [],
+        'carriers': [],
+        'wormholes': [],
+        'visibility': {},
+        'config': {'playerCount': player_count, 'starCount': star_count},
+    }
+    for index in range(player_count):
+        state['players'].append(create_player_record(index))
     initialize_relations(state)
-    state['stars'] = generate_stars(rng)
+    state['stars'] = generate_stars(rng, player_count, star_count)
+    state['config']['starCount'] = len(state['stars'])
     assign_homeworlds(state)
     seed_neutral_stars(state)
-    state['wormholes'] = create_wormholes(rng, state['stars'])
+    state['wormholes'] = create_wormholes(rng, state['stars'], player_count)
     state['carriers'] = create_starting_carriers(state)
     push_message(state, 'Command uplink active. Expand quickly, upgrade with intent, and keep your carriers moving.')
     return state

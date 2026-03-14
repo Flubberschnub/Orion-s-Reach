@@ -10,7 +10,7 @@ From the project folder:
 python -m http.server 8000
 ```
 
-Then open [http://localhost:8000/index.html](http://localhost:8000/index.html).
+Then open [http://localhost:8000/index.html](http://localhost:8000/index.html) and choose `Local Skirmish` from the landing screen. You can also jump straight there with [http://localhost:8000/index.html?local=1](http://localhost:8000/index.html?local=1).
 
 ## Run Multiplayer
 
@@ -20,20 +20,21 @@ From the project folder:
 python multiplayer_server.py
 ```
 
-Then open the same room from multiple browser windows or machines on your network, for example:
+Then open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) in your browser. The landing screen lets you:
 
-- Host / Empire 1: [http://127.0.0.1:8765/?room=alpha&name=Alice&empire=1](http://127.0.0.1:8765/?room=alpha&name=Alice&empire=1)
-- Empire 2: [http://127.0.0.1:8765/?room=alpha&name=Bob&empire=2](http://127.0.0.1:8765/?room=alpha&name=Bob&empire=2)
-- Empire 3: [http://127.0.0.1:8765/?room=alpha&name=Cara&empire=3](http://127.0.0.1:8765/?room=alpha&name=Cara&empire=3)
-- Empire 4: [http://127.0.0.1:8765/?room=alpha&name=Devin&empire=4](http://127.0.0.1:8765/?room=alpha&name=Devin&empire=4)
+- Create a new room with a room code, commander name, and player count
+- Join an existing room by room code and commander name
+- Drop into the original local single-player sandbox if you want an offline skirmish
 
 Notes:
 
+- The multiplayer server is authoritative. Clients send commands and receive snapshots over HTTP + Server-Sent Events.
+- New multiplayer rooms start paused so everyone can join before the host begins the match.
 - The first player to join a room becomes the host for pause, speed, and new-game controls.
-- The Python server is authoritative. Clients send commands and receive snapshots over HTTP + Server-Sent Events.
+- Room size is configurable from 2 to 24 players, and total stars scale with player count.
 - By default the server listens on `0.0.0.0:8765`, so other machines on your LAN can connect if you replace `127.0.0.1` with the host machine's LAN IP.
-- If you omit `empire`, the server assigns the first free empire slot.
 - Refreshing the same room in the same browser reuses that room's saved multiplayer token and attempts to reclaim the same empire.
+- Direct room URLs still work after a room exists, for example `http://127.0.0.1:8765/?room=alpha&name=Alice`.
 
 ## What is included
 
@@ -44,7 +45,7 @@ Notes:
 - Carriers with ship transfer, direct travel, queued waypoints, and wormholes
 - Seven tech tracks
 - AI empires, diplomacy, tech sharing, intel board, and local save support
-- Server-authoritative multiplayer rooms for up to four connected human empires
+- Server-authoritative multiplayer rooms with configurable 2-24 player galaxy generation
 
 ## Project layout
 
@@ -61,6 +62,7 @@ Notes:
 - `src/game/systems.js`: hourly simulation, combat, research, production, and AI behavior
 - `src/render/scene.js`: 3D map rendering, camera projection, and scene drawing
 - `src/ui/hud.js`: side panels, overlays, tabs, and inspector rendering
+- `src/ui/start-screen.js`: landing-screen flow for hosting, joining, and local skirmish entry
 - `src/input/controller.js`: DOM events, pointer controls, and action routing
 - `multiplayer_server.py`: authoritative HTTP/SSE multiplayer server entrypoint
 - `server/game_logic.py`: Python port of the simulation and command rules used by the server
