@@ -1,0 +1,1338 @@
+import copy
+import math
+import time
+
+REAL_MS_PER_GAME_HOUR = 1000
+PRODUCTION_CYCLE_HOURS = 24
+AI_INTERVAL_HOURS = 6
+MAX_MESSAGES = 160
+
+TECH_IDS = [
+    'weapons',
+    'propulsion',
+    'scanning',
+    'terraforming',
+    'experimentation',
+    'banking',
+    'manufacturing',
+]
+
+EMPIRES = [
+    {'name': 'Aurora Combine', 'color': '#7cd9ff', 'accent': '#c4f4ff', 'temperament': 0.34},
+    {'name': 'Crimson Dominion', 'color': '#ff7f8a', 'accent': '#ffd3d9', 'temperament': 0.72},
+    {'name': 'Viridian League', 'color': '#8fe7aa', 'accent': '#dafbe2', 'temperament': 0.44},
+    {'name': 'Amber Syndicate', 'color': '#ffc878', 'accent': '#ffe6be', 'temperament': 0.58},
+]
+
+STAR_NAMES = [
+    'Aegir', 'Alecto', 'Astraeus', 'Brizo', 'Callirrhoe', 'Carina', 'Chione', 'Cetus',
+    'Delphin', 'Dione', 'Electra', 'Erebus', 'Euanthe', 'Galatea', 'Halcyon', 'Helios',
+    'Hyperion', 'Ianthe', 'Iris', 'Janus', 'Kairos', 'Leucothea', 'Lynx', 'Merope',
+    'Nereid', 'Notus', 'Nyx', 'Ocyrhoe', 'Orpheus', 'Pallas', 'Pelagia', 'Pharos',
+    'Rhea', 'Selene', 'Sirona', 'Talassa', 'Theia', 'Thule', 'Titan', 'Umbriel',
+    'Vela', 'Xanthe', 'Zephyrus',
+]
+
+WAYPOINT_ORDER_TYPES = {
+    'none',
+    'drop_all',
+    'collect_all',
+    'drop_amount',
+    'collect_amount',
+    'garrison',
+}
+
+
+class CommandError(Exception):
+    pass
+
+
+def clamp(value, minimum, maximum):
+    return max(minimum, min(maximum, value))
+
+
+def sanitize_whole_number(value):
+    try:
+        parsed = int(math.floor(float(value)))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, parsed)
+
+
+def sanitize_research_progress(value):
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, parsed)
+
+
+def title_case(text):
+    return text[:1].upper() + text[1:] if text else ''
+
+
+def distance_between_stars(a, b):
+    return math.sqrt(
+        (a['x'] - b['x']) * (a['x'] - b['x']) +
+        (a['y'] - b['y']) * (a['y'] - b['y']) +
+        (a['z'] - b['z']) * (a['z'] - b['z'])
+    )
+
+
+def distance_to_point(a, point):
+    return math.sqrt(
+        (a['x'] - point['x']) * (a['x'] - point['x']) +
+        (a['y'] - point['y']) * (a['y'] - point['y']) +
+        (a['z'] - point['z']) * (a['z'] - point['z'])
+    )
+
+
+def lerp(a, b, ratio):
+    return a + (b - a) * ratio
+
+
+def seeded_random(seed):
+    value = int(seed) % 2147483647
+    if value <= 0:
+        value += 2147483646
+
+    def rng():
+        nonlocal value
+        value = value * 16807 % 2147483647
+        return (value - 1) / 2147483646
+
+    return rng
+
+
+def random_from_state(state):
+    value = math.sin(state['clockHours'] * 12.9898 + state['seed'] * 0.0001) * 43758.5453
+    return value - math.floor(value)
+
+
+def sanitize_natural_resources(value, seed, star):
+    try:
+        parsed = float(value)
+        if math.isfinite(parsed) and parsed >= 0:
+            return int(math.floor(parsed))
+    except (TypeError, ValueError):
+        pass
+    hash_value = abs(math.sin((seed or 1) * 0.001 + star['id'] * 12.9898 + star['x'] * 0.01 + star['z'] * 0.01)) * 43758.5453
+    return 5 + int(math.floor((hash_value - math.floor(hash_value)) * 21))
+
+
+def make_message(hour, text):
+    return {'hour': hour, 'text': text}
+
+
+def push_message(state, text):
+    state['messages'].insert(0, make_message(state['clockHours'], text))
+    del state['messages'][MAX_MESSAGES:]
+
+
+def default_waypoint_order():
+    return {'type': 'none', 'amount': 0}
+
+
+def normalize_waypoint_order(order):
+    normalized = order or default_waypoint_order()
+    order_type = normalized.get('type') or 'none'
+    if order_type not in WAYPOINT_ORDER_TYPES:
+        order_type = 'none'
+    return {'type': order_type, 'amount': sanitize_whole_number(normalized.get('amount', 0))}
+
+
+def create_waypoint(star_id, order):
+    return {'starId': int(star_id), 'order': normalize_waypoint_order(order)}
+
+
+def get_waypoint_star_id(waypoint):
+    if isinstance(waypoint, int):
+        return waypoint
+    return int(waypoint['starId'])
+
+
+def get_waypoint_order(waypoint):
+    if isinstance(waypoint, dict) and 'order' in waypoint:
+        return normalize_waypoint_order(waypoint['order'])
+    return normalize_waypoint_order(waypoint)
+
+
+def normalize_route(route):
+    normalized = []
+    for waypoint in route or []:
+        if isinstance(waypoint, int):
+            normalized.append(create_waypoint(waypoint, default_waypoint_order()))
+        elif isinstance(waypoint, dict) and 'starId' in waypoint:
+            normalized.append(create_waypoint(int(waypoint['starId']), waypoint.get('order')))
+    return normalized
+
+
+def is_valid_tech_id(tech_id):
+    return tech_id in TECH_IDS
+
+
+def research_cost(level):
+    return 24 + level * 18
+
+
+def scanning_range(player):
+    return 170 + player['tech']['scanning'] * 55
+
+
+def hyperspace_range(player):
+    return 170 + player['tech']['propulsion'] * 70
+
+
+def terraforming_gate_discount(player):
+    if not player or 'tech' not in player:
+        return 1
+    return clamp(1 - max(0, player['tech']['terraforming'] - 1) * 0.06, 0.5, 1)
+
+
+def natural_resources_value(star):
+    return sanitize_natural_resources(star.get('naturalResources'), 0, star)
+
+
+def effective_natural_resources(star, player):
+    terraforming_level = max(0, player['tech']['terraforming']) if player and 'tech' in player else 0
+    return terraforming_level * 5 + natural_resources_value(star)
+
+
+def resource_cost_multiplier(star, player):
+    return clamp(1.3 - effective_natural_resources(star, player) * 0.02, 0.45, 1.15)
+
+
+def upgrade_cost(star, field, player):
+    base_cost = (22 if field == 'industry' else 18 if field == 'science' else 16) + star[field] * 10
+    return max(5, int(math.ceil(base_cost * resource_cost_multiplier(star, player))))
+
+
+def gate_cost(player):
+    return max(25, int(math.ceil(75 * terraforming_gate_discount(player))))
+
+
+def carrier_cost():
+    return 25
+
+
+def get_player(state, player_id):
+    return state['players'][player_id]
+
+
+def get_star(state, star_id):
+    for star in state['stars']:
+        if star['id'] == star_id:
+            return star
+    return None
+
+
+def get_carrier(state, carrier_id):
+    for carrier in state['carriers']:
+        if carrier['id'] == carrier_id:
+            return carrier
+    return None
+
+
+def owned_stars_for(state, owner_id):
+    return [star for star in state['stars'] if star['ownerId'] == owner_id]
+
+
+def carriers_for_owner(state, owner_id):
+    return [carrier for carrier in state['carriers'] if carrier['ownerId'] == owner_id]
+
+
+def docked_carriers_at_star(state, star_id, owner_id=None):
+    return [carrier for carrier in state['carriers'] if carrier['dockedStarId'] == star_id and (owner_id is None or carrier['ownerId'] == owner_id)]
+
+
+def docked_carrier_ships_at_star(state, star_id, owner_id=None):
+    return sum(carrier['ships'] for carrier in docked_carriers_at_star(state, star_id, owner_id))
+
+
+def count_carriers_docked_at(state, star_id, owner_id):
+    return len(docked_carriers_at_star(state, star_id, owner_id))
+
+
+def total_defending_ships_at_star(state, star):
+    if star['ownerId'] is None:
+        return star['ships']
+    return star['ships'] + docked_carrier_ships_at_star(state, star['id'], star['ownerId'])
+
+
+def compute_player_stats(state, player_id):
+    stars = owned_stars_for(state, player_id)
+    carriers = carriers_for_owner(state, player_id)
+    ships = 0
+    economy = 0
+    industry = 0
+    science = 0
+    for star in stars:
+        ships += star['ships']
+        economy += star['economy']
+        industry += star['industry']
+        science += star['science']
+    for carrier in carriers:
+        ships += carrier['ships']
+    return {'stars': len(stars), 'carriers': len(carriers), 'ships': ships, 'economy': economy, 'industry': industry, 'science': science}
+
+
+def compute_power(state, player_id):
+    player = get_player(state, player_id)
+    stats = player.get('stats') or compute_player_stats(state, player_id)
+    tech_power = sum(player['tech'][tech_id] for tech_id in TECH_IDS)
+    return int(round(stats['ships'] + stats['industry'] * 4 + stats['economy'] * 2 + tech_power * 8))
+
+
+def is_wormhole_link(state, from_id, to_id):
+    return any((link['a'] == from_id and link['b'] == to_id) or (link['b'] == from_id and link['a'] == to_id) for link in state['wormholes'])
+
+
+def travel_hours(state, owner_id, from_id, to_id):
+    from_star = get_star(state, from_id)
+    to_star = get_star(state, to_id)
+    if is_wormhole_link(state, from_id, to_id):
+        return 1
+    speed = 26
+    if from_star['gate'] and to_star['gate']:
+        speed = (26 + get_player(state, owner_id)['tech']['propulsion'] * 8) * 2.6
+    return max(1, int(math.ceil(distance_between_stars(from_star, to_star) / speed)))
+
+
+def can_travel_direct(state, owner_id, from_id, to_id):
+    if from_id == to_id:
+        return False
+    if is_wormhole_link(state, from_id, to_id):
+        return True
+    return distance_between_stars(get_star(state, from_id), get_star(state, to_id)) <= hyperspace_range(get_player(state, owner_id))
+
+
+def carrier_world_position(state, carrier):
+    if carrier['transit']:
+        from_star = get_star(state, carrier['transit']['fromStarId'])
+        to_star = get_star(state, carrier['transit']['toStarId'])
+        ratio = 1 - carrier['transit']['hoursRemaining'] / carrier['transit']['totalHours']
+        return {'x': lerp(from_star['x'], to_star['x'], ratio), 'y': lerp(from_star['y'], to_star['y'], ratio) + 12, 'z': lerp(from_star['z'], to_star['z'], ratio)}
+    star = get_star(state, carrier['dockedStarId'])
+    offset = carrier['id'] % 5 * 7
+    return {'x': star['x'] + offset, 'y': star['y'] + 16 + carrier['id'] % 3 * 4, 'z': star['z'] - offset}
+
+
+def are_allied(state, first_id, second_id):
+    return first_id is not None and second_id is not None and get_player(state, first_id)['relations'][second_id] == 'alliance'
+
+
+def is_hostile(state, first_id, second_id):
+    if second_id is None:
+        return True
+    return get_player(state, first_id)['relations'][second_id] == 'war'
+
+
+def can_upgrade_star(player, star, field):
+    return star['ownerId'] == player['id']
+
+
+def create_starting_carriers(state):
+    carriers = []
+    for index, player in enumerate(state['players']):
+        carriers.append({'id': state['nextCarrierId'], 'name': player['name'].split(' ')[0] + ' I', 'ownerId': index, 'ships': 8, 'dockedStarId': player['homeStarId'], 'transit': None, 'route': [], 'resumeRouteAfterCombat': False})
+        state['nextCarrierId'] += 1
+        get_star(state, player['homeStarId'])['ships'] -= 8
+    return carriers
+
+
+def initialize_relations(state):
+    for first in range(len(state['players'])):
+        for second in range(len(state['players'])):
+            if first == second:
+                continue
+            state['players'][first]['relations'][second] = 'neutral'
+            state['players'][first]['trust'][second] = 0.35 + abs(math.sin((first + 1) * (second + 2))) * 0.2
+
+
+def too_close(stars, x, y, z, min_distance):
+    for star in stars:
+        distance = math.sqrt((star['x'] - x) ** 2 + (star['y'] - y) ** 2 + (star['z'] - z) ** 2)
+        if distance < min_distance:
+            return True
+    return False
+
+
+def generate_natural_resources(rng):
+    return 5 + int(math.floor(rng() * 21))
+
+
+def generate_stars(rng):
+    stars = []
+    for index in range(36):
+        while True:
+            x = (rng() - 0.5) * 1300
+            y = (rng() - 0.5) * 180
+            z = (rng() - 0.5) * 1000
+            if not too_close(stars, x, y, z, 120):
+                break
+        stars.append({'id': index, 'name': STAR_NAMES[index % len(STAR_NAMES)] + (f" {index - len(STAR_NAMES) + 2}" if index >= len(STAR_NAMES) else ''), 'x': x, 'y': y, 'z': z, 'ownerId': None, 'ships': 0, 'shipProgress': 0, 'economy': 0, 'industry': 0, 'science': 0, 'gate': False, 'homeworld': False, 'invaderOwnerId': None, 'invaderShips': 0, 'naturalResources': generate_natural_resources(rng)})
+    return stars
+
+
+def find_closest_unclaimed_star(stars, x, z):
+    best = None
+    best_distance = float('inf')
+    for star in stars:
+        if star['ownerId'] is not None:
+            continue
+        dx = star['x'] - x
+        dz = star['z'] - z
+        distance = dx * dx + dz * dz
+        if distance < best_distance:
+            best_distance = distance
+            best = star
+    return best
+
+
+def assign_homeworlds(state):
+    anchors = [{'x': -470, 'z': -310}, {'x': 430, 'z': -270}, {'x': -430, 'z': 280}, {'x': 460, 'z': 300}]
+    for index, player in enumerate(state['players']):
+        star = find_closest_unclaimed_star(state['stars'], anchors[index]['x'], anchors[index]['z'])
+        star['ownerId'] = index
+        star['homeworld'] = True
+        star['ships'] = 24
+        star['economy'] = 2
+        star['industry'] = 3
+        star['science'] = 2
+        star['gate'] = True
+        player['homeStarId'] = star['id']
+
+
+def seed_neutral_stars(state):
+    for star in state['stars']:
+        if star['ownerId'] is not None:
+            continue
+        star['economy'] = 0
+        star['industry'] = 0
+        star['science'] = 0
+        star['ships'] = 0
+        star['gate'] = False
+
+
+def create_wormholes(rng, stars):
+    links = []
+    used = set()
+    while len(links) < 5:
+        a = int(math.floor(rng() * len(stars)))
+        b = int(math.floor(rng() * len(stars)))
+        if a == b or (a, b) in used or (b, a) in used:
+            continue
+        if distance_between_stars(stars[a], stars[b]) < 180:
+            continue
+        used.add((a, b))
+        links.append({'a': a, 'b': b})
+    return links
+
+
+def create_new_game(seed=None):
+    if seed is None:
+        seed = int(time.time() * 1000)
+    rng = seeded_random(seed)
+    state = {'seed': int(seed), 'running': True, 'paused': False, 'speed': 1, 'clockHours': 0, 'productionCountdown': PRODUCTION_CYCLE_HOURS, 'messages': [], 'selection': None, 'nextCarrierId': 1, 'players': [], 'stars': [], 'carriers': [], 'wormholes': [], 'visibility': {}}
+    for index, empire in enumerate(EMPIRES):
+        state['players'].append({'id': index, 'name': empire['name'], 'color': empire['color'], 'accent': empire['accent'], 'temperament': empire['temperament'], 'isHuman': False, 'credits': 80, 'tech': {'weapons': 1, 'propulsion': 1, 'scanning': 1, 'terraforming': 1, 'experimentation': 1, 'banking': 1, 'manufacturing': 1}, 'researchFocus': 'weapons', 'queuedResearchFocus': None, 'researchProgress': 0, 'defeated': False, 'trust': {}, 'relations': {}, 'stats': None})
+    initialize_relations(state)
+    state['stars'] = generate_stars(rng)
+    assign_homeworlds(state)
+    seed_neutral_stars(state)
+    state['wormholes'] = create_wormholes(rng, state['stars'])
+    state['carriers'] = create_starting_carriers(state)
+    push_message(state, 'Command uplink active. Expand quickly, upgrade with intent, and keep your carriers moving.')
+    return state
+
+
+def set_player_control(state, player_id, is_human):
+    state['players'][player_id]['isHuman'] = bool(is_human)
+
+
+def adjust_trust(state, first_id, second_id, delta):
+    first_player = get_player(state, first_id)
+    second_player = get_player(state, second_id)
+    first_player['trust'][second_id] = clamp(first_player['trust'][second_id] + delta, 0, 1)
+    second_player['trust'][first_id] = clamp(second_player['trust'][first_id] + delta * 0.72, 0, 1)
+
+
+def set_symmetric_relation(state, first_id, second_id, relation):
+    state['players'][first_id]['relations'][second_id] = relation
+    state['players'][second_id]['relations'][first_id] = relation
+    adjust_trust(state, first_id, second_id, 0.1 if relation == 'alliance' else -0.1 if relation == 'war' else 0.04)
+    push_message(state, state['players'][first_id]['name'] + ' and ' + state['players'][second_id]['name'] + ' are now in ' + relation + '.')
+
+
+def claim_neutral_star(state, star, owner_id):
+    if star['ownerId'] is not None:
+        return
+    star['ownerId'] = owner_id
+    star['shipProgress'] = 0
+    push_message(state, get_player(state, owner_id)['name'] + ' claimed ' + star['name'] + '.')
+
+
+def carrier_roman_suffix(state, owner_id):
+    count = len([carrier for carrier in state['carriers'] if carrier['ownerId'] == owner_id]) + 1
+    romans = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X']
+    return romans[min(len(romans) - 1, count - 1)]
+
+
+def create_carrier_at_star(state, owner_id, star_id):
+    carrier = {'id': state['nextCarrierId'], 'name': state['players'][owner_id]['name'].split(' ')[0] + ' ' + carrier_roman_suffix(state, owner_id), 'ownerId': owner_id, 'ships': 0, 'dockedStarId': star_id, 'transit': None, 'route': [], 'resumeRouteAfterCombat': False}
+    state['nextCarrierId'] += 1
+    state['carriers'].append(carrier)
+    return carrier
+
+
+def destroy_carrier(state, carrier_id, message=None):
+    for index, carrier in enumerate(state['carriers']):
+        if carrier['id'] != carrier_id:
+            continue
+        del state['carriers'][index]
+        if message:
+            push_message(state, message)
+        return
+
+
+def update_player_stats(state):
+    for player in state['players']:
+        player['stats'] = compute_player_stats(state, player['id'])
+
+
+def launch_carrier_if_possible(state, carrier):
+    if not carrier or carrier['dockedStarId'] is None or not carrier['route']:
+        raise CommandError('Carrier needs a queued route to launch.')
+    origin_id = carrier['dockedStarId']
+    waypoint = carrier['route'][0]
+    destination_id = get_waypoint_star_id(waypoint)
+    if not can_travel_direct(state, carrier['ownerId'], origin_id, destination_id):
+        raise CommandError('Destination is outside propulsion range.')
+    carrier['route'].pop(0)
+    eta = travel_hours(state, carrier['ownerId'], origin_id, destination_id)
+    carrier['transit'] = {'fromStarId': origin_id, 'toStarId': destination_id, 'totalHours': eta, 'hoursRemaining': eta, 'order': get_waypoint_order(waypoint), 'finalTickDistance': distance_between_stars(get_star(state, origin_id), get_star(state, destination_id)) / eta}
+    carrier['dockedStarId'] = None
+    carrier['resumeRouteAfterCombat'] = False
+    push_message(state, carrier['name'] + ' launched for ' + get_star(state, destination_id)['name'] + '.')
+
+
+def upgrade_selected_star(state, actor_id, star_id, field):
+    star = get_star(state, star_id)
+    player = get_player(state, actor_id)
+    if not star or field not in {'economy', 'industry', 'science'}:
+        raise CommandError('Invalid upgrade target.')
+    cost = upgrade_cost(star, field, player)
+    if not can_upgrade_star(player, star, field):
+        raise CommandError('You can only upgrade stars you own.')
+    if player['credits'] < cost:
+        raise CommandError('Insufficient credits.')
+    player['credits'] -= cost
+    star[field] += 1
+    push_message(state, star['name'] + ' upgraded ' + title_case(field) + ' to ' + str(star[field]) + '.')
+
+
+def batch_upgrade_empire(state, actor_id, field, budget):
+    player = get_player(state, actor_id)
+    stars = owned_stars_for(state, actor_id)
+    if not stars:
+        raise CommandError('You do not control any stars.')
+    spend_cap = max(0, min(player['credits'], sanitize_whole_number(budget)))
+    if spend_cap <= 0:
+        raise CommandError('Enter a batch-upgrade budget above zero.')
+    spent = 0
+    purchased = 0
+    touched = set()
+    while True:
+        best_star = None
+        best_cost = float('inf')
+        for star in stars:
+            if not can_upgrade_star(player, star, field):
+                continue
+            cost = upgrade_cost(star, field, player)
+            if best_star is None or cost < best_cost or (cost == best_cost and star['name'] < best_star['name']):
+                best_star = star
+                best_cost = cost
+        if best_star is None or spent + best_cost > spend_cap or player['credits'] < best_cost:
+            break
+        player['credits'] -= best_cost
+        spent += best_cost
+        purchased += 1
+        best_star[field] += 1
+        touched.add(best_star['id'])
+    if purchased <= 0:
+        raise CommandError('No ' + field + ' upgrades fit within that budget.')
+    star_count = len(touched)
+    push_message(state, 'Empire batch upgraded ' + title_case(field) + ' by ' + str(purchased) + ' for ' + str(spent) + ' credits across ' + str(star_count) + ' star' + ('' if star_count == 1 else 's') + '.')
+
+
+def build_gate(state, actor_id, star_id):
+    star = get_star(state, star_id)
+    player = get_player(state, actor_id)
+    if not star or star['ownerId'] != actor_id or star['gate']:
+        raise CommandError('Warp gates can only be built on your own ungated stars.')
+    cost = gate_cost(player)
+    if player['credits'] < cost:
+        raise CommandError('You need more credits for a warp gate.')
+    player['credits'] -= cost
+    star['gate'] = True
+    push_message(state, 'Warp gate completed at ' + star['name'] + '.')
+
+
+def build_carrier(state, actor_id, star_id):
+    star = get_star(state, star_id)
+    player = get_player(state, actor_id)
+    if not star or star['ownerId'] != actor_id:
+        raise CommandError('Carriers can only be commissioned at your own stars.')
+    if player['credits'] < carrier_cost():
+        raise CommandError('You need more credits to commission a carrier.')
+    player['credits'] -= carrier_cost()
+    create_carrier_at_star(state, actor_id, star_id)
+
+
+def transfer_ships(state, actor_id, carrier_id, amount):
+    carrier = get_carrier(state, carrier_id)
+    if not carrier or carrier['ownerId'] != actor_id or carrier['dockedStarId'] is None:
+        raise CommandError('Carrier must be docked at one of your stars.')
+    star = get_star(state, carrier['dockedStarId'])
+    if not star or star['ownerId'] != actor_id:
+        raise CommandError('Carrier must be docked at one of your stars.')
+    amount = int(amount)
+    if amount > 0:
+        moved = min(amount, max(0, star['ships']))
+        star['ships'] -= moved
+        carrier['ships'] += moved
+    else:
+        returned = min(-amount, carrier['ships'])
+        carrier['ships'] -= returned
+        star['ships'] += returned
+
+
+def set_transfer_target(state, actor_id, carrier_id, target, desired):
+    carrier = get_carrier(state, carrier_id)
+    if not carrier or carrier['ownerId'] != actor_id or carrier['dockedStarId'] is None:
+        raise CommandError('Carrier must be docked at one of your stars.')
+    star = get_star(state, carrier['dockedStarId'])
+    if not star or star['ownerId'] != actor_id:
+        raise CommandError('Carrier must be docked at one of your stars.')
+    total_ships = carrier['ships'] + star['ships']
+    desired_value = clamp(sanitize_whole_number(desired), 0, total_ships)
+    if target == 'carrier':
+        carrier['ships'] = desired_value
+        star['ships'] = total_ships - desired_value
+    else:
+        star['ships'] = desired_value
+        carrier['ships'] = total_ships - desired_value
+
+
+def transfer_all_ships(state, actor_id, carrier_id, target):
+    carrier = get_carrier(state, carrier_id)
+    if not carrier or carrier['ownerId'] != actor_id or carrier['dockedStarId'] is None:
+        raise CommandError('Carrier must be docked at one of your stars.')
+    star = get_star(state, carrier['dockedStarId'])
+    if not star or star['ownerId'] != actor_id:
+        raise CommandError('Carrier must be docked at one of your stars.')
+    total_ships = carrier['ships'] + star['ships']
+    if target == 'carrier':
+        carrier['ships'] = total_ships
+        star['ships'] = 0
+    else:
+        star['ships'] = total_ships
+        carrier['ships'] = 0
+
+
+def clear_carrier_route(state, actor_id, carrier_id):
+    carrier = get_carrier(state, carrier_id)
+    if not carrier or carrier['ownerId'] != actor_id:
+        raise CommandError('You can only edit routes for your own carriers.')
+    carrier['route'] = []
+    carrier['resumeRouteAfterCombat'] = False
+
+
+def remove_waypoint(state, actor_id, carrier_id, index):
+    carrier = get_carrier(state, carrier_id)
+    if not carrier or carrier['ownerId'] != actor_id:
+        raise CommandError('You can only edit routes for your own carriers.')
+    index = int(index)
+    if index < 0 or index >= len(carrier['route']):
+        raise CommandError('Waypoint no longer exists.')
+    carrier['route'].pop(index)
+    if not carrier['route']:
+        carrier['resumeRouteAfterCombat'] = False
+
+
+def queue_waypoint(state, actor_id, carrier_id, star_id, order):
+    carrier = get_carrier(state, carrier_id)
+    if not carrier or carrier['ownerId'] != actor_id:
+        raise CommandError('You can only edit routes for your own carriers.')
+    anchor_waypoint = carrier['route'][-1] if carrier['route'] else None
+    anchor_id = get_waypoint_star_id(anchor_waypoint) if anchor_waypoint else (carrier['transit']['toStarId'] if carrier['transit'] else carrier['dockedStarId'])
+    if anchor_id is None or not can_travel_direct(state, carrier['ownerId'], anchor_id, star_id):
+        raise CommandError('That leg is beyond propulsion range.')
+    carrier['route'].append(create_waypoint(star_id, order))
+
+
+def update_waypoint_order(state, actor_id, carrier_id, index, order):
+    carrier = get_carrier(state, carrier_id)
+    if not carrier or carrier['ownerId'] != actor_id:
+        raise CommandError('You can only edit routes for your own carriers.')
+    index = int(index)
+    if index < 0 or index >= len(carrier['route']):
+        raise CommandError('Waypoint no longer exists.')
+    carrier['route'][index]['order'] = normalize_waypoint_order(order)
+
+
+def set_research_focus(player, tech_id):
+    if not is_valid_tech_id(tech_id):
+        raise CommandError('Invalid research focus.')
+    player['researchFocus'] = tech_id
+    if player['queuedResearchFocus'] == tech_id:
+        player['queuedResearchFocus'] = None
+
+
+def queue_research_focus(player, tech_id):
+    if not is_valid_tech_id(tech_id) or tech_id == player['researchFocus']:
+        raise CommandError('That research focus is already active.')
+    player['queuedResearchFocus'] = tech_id
+
+
+def clear_research_queue(player, tech_id=None):
+    if not tech_id or player['queuedResearchFocus'] == tech_id:
+        player['queuedResearchFocus'] = None
+
+
+def human_set_relation(state, actor_id, target_id, relation):
+    target_player = get_player(state, target_id)
+    if target_player['isHuman']:
+        set_symmetric_relation(state, actor_id, target_id, relation)
+        return
+    accepted = relation in {'war', 'truce', 'neutral'} or ai_accepts_relation(state, actor_id, target_id, relation)
+    if not accepted:
+        adjust_trust(state, actor_id, target_id, -0.05)
+        raise CommandError(target_player['name'] + ' refused the proposal.')
+    set_symmetric_relation(state, actor_id, target_id, relation)
+
+
+def ai_accepts_relation(state, actor_id, ai_id, relation):
+    actor_power = compute_power(state, actor_id)
+    ai_power = compute_power(state, ai_id)
+    trust = get_player(state, actor_id)['trust'][ai_id]
+    if relation == 'alliance':
+        return trust > 0.45 or actor_power > ai_power * 1.08
+    if relation == 'truce':
+        return trust > 0.3 or ai_power < actor_power * 0.95
+    return True
+
+
+def gift_credits(state, actor_id, target_id):
+    actor = get_player(state, actor_id)
+    if actor['credits'] < 25:
+        raise CommandError('Not enough credits to send a gift.')
+    actor['credits'] -= 25
+    get_player(state, target_id)['credits'] += 25
+    adjust_trust(state, actor_id, target_id, 0.12)
+    push_message(state, actor['name'] + ' transferred 25 credits to ' + get_player(state, target_id)['name'] + '.')
+
+
+def share_tech(state, actor_id, target_id):
+    actor = get_player(state, actor_id)
+    other = get_player(state, target_id)
+    if actor['relations'][target_id] != 'alliance':
+        raise CommandError('Only allies will accept direct tech sharing.')
+    focus = actor['researchFocus']
+    if actor['tech'][focus] <= other['tech'][focus]:
+        raise CommandError(other['name'] + ' already matches your ' + title_case(focus) + ' level.')
+    if actor['credits'] < 20:
+        raise CommandError('You need 20 credits to coordinate the exchange.')
+    actor['credits'] -= 20
+    other['tech'][focus] += 1
+    adjust_trust(state, actor_id, target_id, 0.18)
+    push_message(state, actor['name'] + ' shared ' + title_case(focus) + ' research with ' + other['name'] + '.')
+
+def present_owners_at_star(state, star):
+    owners = {}
+    if star['ownerId'] is not None and star['ships'] > 0:
+        owners[star['ownerId']] = True
+    for carrier in docked_carriers_at_star(state, star['id']):
+        if carrier['ships'] > 0:
+            owners[carrier['ownerId']] = True
+    return [int(owner_id) for owner_id in owners.keys()]
+
+
+def defender_team_owners(state, star):
+    owners = present_owners_at_star(state, star)
+    if star['ownerId'] is None:
+        return []
+    return [owner_id for owner_id in owners if owner_id == star['ownerId'] or are_allied(state, owner_id, star['ownerId'])]
+
+
+def attacker_team_owners(state, star, defenders):
+    defender_set = set(defenders)
+    return [owner_id for owner_id in present_owners_at_star(state, star) if owner_id not in defender_set]
+
+
+def ships_for_owner_at_star(state, star, owner_id):
+    total = 0
+    if star['ownerId'] == owner_id:
+        total += star['ships']
+    total += docked_carrier_ships_at_star(state, star['id'], owner_id)
+    return total
+
+
+def team_ships_at_star(state, star, owner_ids):
+    return sum(ships_for_owner_at_star(state, star, owner_id) for owner_id in owner_ids)
+
+
+def best_weapons_for_team(state, owner_ids):
+    return max([get_player(state, owner_id)['tech']['weapons'] for owner_id in owner_ids] or [0])
+
+
+def largest_owner_in_team(state, star, owner_ids):
+    best_owner = owner_ids[0]
+    best_ships = -1
+    for owner_id in owner_ids:
+        ships = ships_for_owner_at_star(state, star, owner_id)
+        if ships > best_ships:
+            best_owner = owner_id
+            best_ships = ships
+    return best_owner
+
+
+def team_entities_at_star(state, star, owner_ids):
+    owner_set = set(owner_ids)
+    entities = []
+    if star['ownerId'] is not None and star['ownerId'] in owner_set and star['ships'] > 0:
+        entities.append({'type': 'star'})
+    for carrier in docked_carriers_at_star(state, star['id']):
+        if carrier['ownerId'] in owner_set and carrier['ships'] > 0:
+            entities.append({'type': 'carrier', 'id': carrier['id']})
+    return entities
+
+
+def entity_ship_count(state, star, entity):
+    if entity['type'] == 'star':
+        return star['ships']
+    carrier = get_carrier(state, entity['id'])
+    return carrier['ships'] if carrier else 0
+
+
+def apply_damage_to_entity(state, star, entity, damage):
+    if entity['type'] == 'star':
+        star['ships'] = max(0, star['ships'] - damage)
+        return
+    carrier = get_carrier(state, entity['id'])
+    if not carrier:
+        return
+    carrier['ships'] = max(0, carrier['ships'] - damage)
+    if carrier['ships'] <= 0:
+        destroy_carrier(state, carrier['id'], carrier['name'] + ' was destroyed at ' + star['name'] + '.')
+
+
+def apply_damage_to_team(state, star, owner_ids, damage):
+    entities = team_entities_at_star(state, star, owner_ids)
+    index = 0
+    while damage > 0 and entities:
+        entity = entities[index % len(entities)]
+        apply_damage_to_entity(state, star, entity, 1)
+        damage -= 1
+        entities = [candidate for candidate in entities if entity_ship_count(state, star, candidate) > 0]
+        index += 1
+
+
+def clear_docked_carriers_for_owner(state, star_id, owner_id):
+    if owner_id is None:
+        return
+    for carrier in list(docked_carriers_at_star(state, star_id, owner_id)):
+        destroy_carrier(state, carrier['id'], carrier['name'] + ' was lost when ' + get_star(state, star_id)['name'] + ' fell.')
+
+
+def capture_star(state, star, owner_id, surviving_ships):
+    previous_owner = star['ownerId']
+    clear_docked_carriers_for_owner(state, star['id'], previous_owner)
+    if previous_owner is not None and previous_owner != owner_id:
+        salvage = star['economy'] * 10
+        get_player(state, owner_id)['credits'] += salvage
+        star['economy'] = 0
+        adjust_trust(state, previous_owner, owner_id, -0.16)
+        if salvage > 0:
+            push_message(state, get_player(state, owner_id)['name'] + ' salvaged ' + str(salvage) + ' credits from ' + star['name'] + '.')
+    star['ownerId'] = owner_id
+    star['shipProgress'] = 0
+    star['ships'] = max(0, surviving_ships)
+    star['invaderOwnerId'] = None
+    star['invaderShips'] = 0
+    push_message(state, get_player(state, owner_id)['name'] + ' captured ' + star['name'] + '.')
+
+
+def star_has_combat(state, star):
+    if star['ownerId'] is None:
+        return len(present_owners_at_star(state, star)) > 1
+    defenders = defender_team_owners(state, star)
+    attackers = attacker_team_owners(state, star, defenders)
+    return len(attackers) > 0 and team_ships_at_star(state, star, attackers) > 0
+
+
+def execute_carrier_arrival_order(state, carrier, star, order):
+    transfer = 0
+    detail = ''
+    if order['type'] == 'drop_all':
+        transfer = carrier['ships']
+        star['ships'] += transfer
+        carrier['ships'] = 0
+        detail = 'dropped all ships'
+    elif order['type'] == 'collect_all':
+        transfer = star['ships']
+        carrier['ships'] += transfer
+        star['ships'] = 0
+        detail = 'collected all ships'
+    elif order['type'] == 'drop_amount':
+        transfer = min(order['amount'], carrier['ships'])
+        star['ships'] += transfer
+        carrier['ships'] -= transfer
+        detail = 'dropped ' + str(transfer) + ' ships'
+    elif order['type'] == 'collect_amount':
+        transfer = min(order['amount'], star['ships'])
+        carrier['ships'] += transfer
+        star['ships'] -= transfer
+        detail = 'collected ' + str(transfer) + ' ships'
+    elif order['type'] == 'garrison':
+        if star['ships'] < order['amount']:
+            transfer = min(order['amount'] - star['ships'], carrier['ships'])
+            star['ships'] += transfer
+            carrier['ships'] -= transfer
+            detail = 'reinforced to a garrison of ' + str(star['ships'])
+        elif star['ships'] > order['amount']:
+            transfer = star['ships'] - order['amount']
+            star['ships'] -= transfer
+            carrier['ships'] += transfer
+            detail = 'trimmed the garrison to ' + str(star['ships'])
+    if detail:
+        push_message(state, carrier['name'] + ' ' + detail + ' at ' + star['name'] + '.')
+
+
+def arrive_carrier(state, carrier):
+    transit = carrier['transit']
+    destination = get_star(state, transit['toStarId'])
+    arrival_order = normalize_waypoint_order(transit['order'])
+    carrier['transit'] = None
+    carrier['dockedStarId'] = destination['id']
+    if destination['ownerId'] is None and destination['ships'] <= 0 and len(docked_carriers_at_star(state, destination['id'])) == 1:
+        claim_neutral_star(state, destination, carrier['ownerId'])
+    push_message(state, carrier['name'] + ' arrived at ' + destination['name'] + '.')
+    if destination['ownerId'] == carrier['ownerId'] or are_allied(state, carrier['ownerId'], destination['ownerId']):
+        if destination['ownerId'] == carrier['ownerId']:
+            execute_carrier_arrival_order(state, carrier, destination, arrival_order)
+
+
+def advance_carriers(state):
+    arrivals_by_star = {}
+    for carrier in list(state['carriers']):
+        if not carrier['transit']:
+            continue
+        carrier['transit']['hoursRemaining'] -= 1
+        if carrier['transit']['hoursRemaining'] <= 0:
+            arrivals_by_star.setdefault(carrier['transit']['toStarId'], []).append(carrier)
+    for star_id, arrivals in list(arrivals_by_star.items()):
+        star = get_star(state, int(star_id))
+        arrivals = list(arrivals)
+        if star['ownerId'] is None and star['ships'] <= 0 and len(docked_carriers_at_star(state, star['id'])) == 0:
+            arrivals.sort(key=lambda candidate: candidate['transit']['finalTickDistance'])
+        for carrier in arrivals:
+            arrive_carrier(state, carrier)
+        if not star_has_combat(state, star):
+            for carrier in arrivals:
+                if carrier['dockedStarId'] == star['id'] and carrier['route'] and star['ownerId'] == carrier['ownerId']:
+                    try:
+                        launch_carrier_if_possible(state, carrier)
+                    except CommandError:
+                        pass
+        else:
+            for carrier in arrivals:
+                if carrier['dockedStarId'] == star['id'] and carrier['route']:
+                    carrier['resumeRouteAfterCombat'] = True
+
+
+def resolve_battle_at_star(state, star):
+    while star_has_combat(state, star):
+        if star['ownerId'] is None:
+            neutral_owners = present_owners_at_star(state, star)
+            if len(neutral_owners) == 1:
+                claim_neutral_star(state, star, neutral_owners[0])
+                break
+        defenders = defender_team_owners(state, star)
+        attackers = attacker_team_owners(state, star, defenders)
+        defender_ships = team_ships_at_star(state, star, defenders)
+        attacker_ships = team_ships_at_star(state, star, attackers)
+        if attacker_ships <= 0:
+            break
+        if defender_ships <= 0:
+            capture_star(state, star, largest_owner_in_team(state, star, attackers), 0)
+            continue
+        defender_weapons = best_weapons_for_team(state, defenders) + 1
+        attacker_weapons = best_weapons_for_team(state, attackers)
+        battle_start_text = 'Combat at ' + star['name'] + ': defenders (' + str(defender_ships) + ', W' + str(defender_weapons) + ') vs attackers (' + str(attacker_ships) + ', W' + str(attacker_weapons) + ').'
+        while defender_ships > 0 and attacker_ships > 0:
+            apply_damage_to_team(state, star, attackers, defender_weapons)
+            attacker_ships = team_ships_at_star(state, star, attackers)
+            if attacker_ships <= 0:
+                break
+            apply_damage_to_team(state, star, defenders, attacker_weapons)
+            defender_ships = team_ships_at_star(state, star, defenders)
+        if team_ships_at_star(state, star, attackers) > 0:
+            new_owner = largest_owner_in_team(state, star, attackers)
+            capture_star(state, star, new_owner, 0)
+            push_message(state, battle_start_text + ' Attackers won.')
+        else:
+            push_message(state, battle_start_text + ' Defenders won.')
+            break
+
+
+def resolve_all_battles(state):
+    for star in state['stars']:
+        if star_has_combat(state, star):
+            resolve_battle_at_star(state, star)
+
+
+def resume_interrupted_carrier_routes(state):
+    for carrier in state['carriers']:
+        if not carrier.get('resumeRouteAfterCombat'):
+            continue
+        if carrier['transit'] or carrier['dockedStarId'] is None or not carrier['route']:
+            if not carrier['route']:
+                carrier['resumeRouteAfterCombat'] = False
+            continue
+        star = get_star(state, carrier['dockedStarId'])
+        if not star:
+            carrier['resumeRouteAfterCombat'] = False
+            continue
+        if star_has_combat(state, star):
+            continue
+        if star['ownerId'] != carrier['ownerId']:
+            carrier['resumeRouteAfterCombat'] = False
+            continue
+        try:
+            launch_carrier_if_possible(state, carrier)
+        except CommandError:
+            carrier['resumeRouteAfterCombat'] = False
+
+
+def ships_produced_per_cycle(player, stats):
+    return stats['industry'] * (2 + player['tech']['manufacturing'])
+
+
+def ships_produced_per_tick(player, stats):
+    return ships_produced_per_cycle(player, stats) / PRODUCTION_CYCLE_HOURS
+
+
+def research_produced_per_cycle(player, stats):
+    return stats['science'] * (2 + player['tech']['experimentation'])
+
+
+def research_produced_per_tick(player, stats):
+    return research_produced_per_cycle(player, stats) / PRODUCTION_CYCLE_HOURS
+
+
+def resolve_ship_production_tick(state):
+    for player in state['players']:
+        if player['defeated']:
+            continue
+        for star in owned_stars_for(state, player['id']):
+            if star['industry'] <= 0:
+                continue
+            star['shipProgress'] = (star.get('shipProgress') or 0) + ships_produced_per_tick(player, {'industry': star['industry']})
+            completed_ships = int(math.floor(star['shipProgress']))
+            if completed_ships > 0:
+                star['shipProgress'] -= completed_ships
+                star['ships'] += completed_ships
+
+
+def resolve_banking_cycle(state):
+    for player in state['players']:
+        if player['defeated']:
+            continue
+        stars = owned_stars_for(state, player['id'])
+        if not stars:
+            player['defeated'] = True
+            continue
+        economy = sum(star['economy'] for star in stars)
+        player['credits'] += economy * (6 + player['tech']['banking'] * 2)
+    push_message(state, 'Economic cycle resolved across the galaxy.')
+
+
+def grant_research(state, player, amount):
+    if amount <= 0:
+        return
+    player['researchProgress'] += amount
+    while True:
+        focus = player['researchFocus']
+        cost = research_cost(player['tech'][focus])
+        if player['researchProgress'] < cost:
+            break
+        player['researchProgress'] -= cost
+        player['tech'][focus] += 1
+        push_message(state, player['name'] + ' advanced ' + title_case(focus) + ' to level ' + str(player['tech'][focus]) + '.')
+        if player['queuedResearchFocus'] and player['queuedResearchFocus'] != focus:
+            push_message(state, player['name'] + ' shifted research to ' + title_case(player['queuedResearchFocus']) + '.')
+            player['researchFocus'] = player['queuedResearchFocus']
+            player['queuedResearchFocus'] = None
+
+
+def resolve_research_tick(state):
+    for player in state['players']:
+        if player['defeated']:
+            continue
+        stats = compute_player_stats(state, player['id'])
+        if not stats['stars']:
+            continue
+        grant_research(state, player, research_produced_per_tick(player, stats))
+
+
+def choose_ai_research(player):
+    lowest = TECH_IDS[0]
+    for tech_id in TECH_IDS[1:]:
+        if player['tech'][tech_id] < player['tech'][lowest]:
+            lowest = tech_id
+    player['researchFocus'] = lowest
+    player['queuedResearchFocus'] = None
+
+
+def ai_diplomacy(state, ai):
+    ai_power = compute_power(state, ai['id'])
+    for index, other in enumerate(state['players']):
+        if index == ai['id'] or other['defeated']:
+            continue
+        relation = ai['relations'][index]
+        other_power = compute_power(state, index)
+        roll = random_from_state(state)
+        if relation == 'war' and ai_power < other_power * 0.8 and roll > 0.6:
+            set_symmetric_relation(state, ai['id'], index, 'truce')
+        elif relation == 'neutral' and ai_power > other_power * 1.15 and roll > 0.7:
+            set_symmetric_relation(state, ai['id'], index, 'war')
+        elif relation == 'neutral' and ai_power < other_power * 0.7 and roll > 0.76:
+            set_symmetric_relation(state, ai['id'], index, 'alliance')
+
+
+def ai_spend(state, ai):
+    stars = sorted(owned_stars_for(state, ai['id']), key=lambda star: (star['ships'] + star['industry'] * 2))
+    for star in stars:
+        if ai['credits'] >= gate_cost(ai) and not star['gate'] and star['industry'] >= 2 and random_from_state(state) > 0.64:
+            ai['credits'] -= gate_cost(ai)
+            star['gate'] = True
+        if can_upgrade_star(ai, star, 'industry') and ai['credits'] >= upgrade_cost(star, 'industry', ai):
+            ai['credits'] -= upgrade_cost(star, 'industry', ai)
+            star['industry'] += 1
+        elif can_upgrade_star(ai, star, 'economy') and ai['credits'] >= upgrade_cost(star, 'economy', ai):
+            ai['credits'] -= upgrade_cost(star, 'economy', ai)
+            star['economy'] += 1
+        elif can_upgrade_star(ai, star, 'science') and ai['credits'] >= upgrade_cost(star, 'science', ai):
+            ai['credits'] -= upgrade_cost(star, 'science', ai)
+            star['science'] += 1
+        if ai['credits'] >= carrier_cost() and count_carriers_docked_at(state, star['id'], ai['id']) < 1 and random_from_state(state) > 0.62:
+            ai['credits'] -= carrier_cost()
+            create_carrier_at_star(state, ai['id'], star['id'])
+
+
+def choose_ai_target(state, ai_id, origin_id):
+    origin = get_star(state, origin_id)
+    best = None
+    best_score = -float('inf')
+    for target in state['stars']:
+        if target['id'] == origin['id'] or not can_travel_direct(state, ai_id, origin['id'], target['id']):
+            continue
+        score = 0
+        if target['ownerId'] is None:
+            score += 24 + target['naturalResources'] * 0.7 - target['ships'] * 1.5
+        elif target['ownerId'] != ai_id and is_hostile(state, ai_id, target['ownerId']):
+            score += 14 + target['naturalResources'] * 0.45 + target['industry'] * 3 + target['economy'] * 2 - target['ships'] * 1.2
+        else:
+            score += 4 - target['ships'] * 0.4
+        score -= distance_between_stars(origin, target) * 0.005
+        if score > best_score:
+            best_score = score
+            best = target
+    return best if best_score > 4 else None
+
+
+def ai_move_carriers(state, ai):
+    for carrier in [candidate for candidate in state['carriers'] if candidate['ownerId'] == ai['id']]:
+        if carrier['transit'] or carrier['route']:
+            continue
+        docked = get_star(state, carrier['dockedStarId']) if carrier['dockedStarId'] is not None else None
+        if not docked or docked['ownerId'] != ai['id']:
+            continue
+        if carrier['ships'] < 10 and docked['ships'] > 10:
+            drawn = min(docked['ships'] - 5, 10 - carrier['ships'])
+            if drawn > 0:
+                docked['ships'] -= drawn
+                carrier['ships'] += drawn
+        if carrier['ships'] <= 0:
+            continue
+        target = choose_ai_target(state, ai['id'], docked['id'])
+        if target:
+            carrier['route'].append(create_waypoint(target['id'], default_waypoint_order()))
+            try:
+                launch_carrier_if_possible(state, carrier)
+            except CommandError:
+                pass
+
+
+def run_ai_turn(state):
+    for ai in state['players']:
+        if ai['isHuman'] or ai['defeated']:
+            continue
+        choose_ai_research(ai)
+        ai_diplomacy(state, ai)
+        ai_spend(state, ai)
+        ai_move_carriers(state, ai)
+
+
+def evaluate_victory(state):
+    alive = []
+    for player in state['players']:
+        player['defeated'] = len(owned_stars_for(state, player['id'])) == 0
+        if not player['defeated']:
+            alive.append(player['id'])
+    if len(alive) <= 1:
+        state['paused'] = True
+        state['running'] = False
+        if alive:
+            push_message(state, get_player(state, alive[0])['name'] + ' now controls Orion\'s Reach.')
+        else:
+            push_message(state, 'All empires have fallen.')
+
+
+def advance_game_hour(state):
+    state['clockHours'] += 1
+    state['productionCountdown'] = PRODUCTION_CYCLE_HOURS - (state['clockHours'] % PRODUCTION_CYCLE_HOURS)
+    if state['productionCountdown'] == 0:
+        state['productionCountdown'] = PRODUCTION_CYCLE_HOURS
+    advance_carriers(state)
+    resolve_all_battles(state)
+    resume_interrupted_carrier_routes(state)
+    resolve_research_tick(state)
+    resolve_ship_production_tick(state)
+    if state['clockHours'] % PRODUCTION_CYCLE_HOURS == 0:
+        resolve_banking_cycle(state)
+    if state['clockHours'] % AI_INTERVAL_HOURS == 0:
+        run_ai_turn(state)
+    update_player_stats(state)
+    evaluate_victory(state)
+
+
+def advance_game_hours(state, hours):
+    for _ in range(int(hours)):
+        advance_game_hour(state)
+
+def apply_command(state, actor_id, command, payload=None):
+    payload = payload or {}
+    if actor_id is None and command not in {'toggle_pause', 'set_speed', 'advance_24', 'new_game'}:
+        raise CommandError('This room slot is not assigned to an empire.')
+    if command == 'toggle_pause':
+        state['paused'] = not state['paused']
+        return
+    if command == 'set_speed':
+        speed = int(payload.get('speed', 1))
+        state['speed'] = speed if speed in {1, 2, 5} else 1
+        state['paused'] = False
+        return
+    if command == 'advance_24':
+        advance_game_hours(state, 24)
+        return
+    if command == 'upgrade_star':
+        upgrade_selected_star(state, actor_id, int(payload['starId']), payload['field'])
+        return
+    if command == 'batch_upgrade_empire':
+        batch_upgrade_empire(state, actor_id, payload['field'], payload.get('budget', 0))
+        return
+    if command == 'build_gate':
+        build_gate(state, actor_id, int(payload['starId']))
+        return
+    if command == 'build_carrier':
+        build_carrier(state, actor_id, int(payload['starId']))
+        return
+    if command == 'transfer_ships':
+        transfer_ships(state, actor_id, int(payload['carrierId']), int(payload.get('amount', 0)))
+        return
+    if command == 'set_transfer_target':
+        set_transfer_target(state, actor_id, int(payload['carrierId']), payload['target'], payload.get('desired', 0))
+        return
+    if command == 'transfer_all':
+        transfer_all_ships(state, actor_id, int(payload['carrierId']), payload['target'])
+        return
+    if command == 'launch_carrier':
+        carrier = get_carrier(state, int(payload['carrierId']))
+        if not carrier or carrier['ownerId'] != actor_id:
+            raise CommandError('You can only launch your own carriers.')
+        launch_carrier_if_possible(state, carrier)
+        return
+    if command == 'clear_route':
+        clear_carrier_route(state, actor_id, int(payload['carrierId']))
+        return
+    if command == 'remove_waypoint':
+        remove_waypoint(state, actor_id, int(payload['carrierId']), int(payload['index']))
+        return
+    if command == 'queue_waypoint':
+        queue_waypoint(state, actor_id, int(payload['carrierId']), int(payload['starId']), payload.get('order'))
+        return
+    if command == 'update_waypoint_order':
+        update_waypoint_order(state, actor_id, int(payload['carrierId']), int(payload['index']), payload.get('order'))
+        return
+    if command == 'set_research':
+        set_research_focus(get_player(state, actor_id), payload['tech'])
+        return
+    if command == 'queue_research':
+        queue_research_focus(get_player(state, actor_id), payload['tech'])
+        return
+    if command == 'clear_research_queue':
+        clear_research_queue(get_player(state, actor_id), payload.get('tech'))
+        return
+    if command == 'set_relation':
+        human_set_relation(state, actor_id, int(payload['targetId']), payload['relation'])
+        return
+    if command == 'send_credits':
+        gift_credits(state, actor_id, int(payload['targetId']))
+        return
+    if command == 'share_tech':
+        share_tech(state, actor_id, int(payload['targetId']))
+        return
+    raise CommandError('Unsupported command: ' + command)
+
+
+def create_perspective_mapping(total_players, viewer_player_id):
+    order = [viewer_player_id] + [player_id for player_id in range(total_players) if player_id != viewer_player_id]
+    old_to_new = {old_id: new_id for new_id, old_id in enumerate(order)}
+    return order, old_to_new
+
+
+def remap_player_map(mapping, old_to_new):
+    remapped = {}
+    for old_key, value in mapping.items():
+        remapped[old_to_new[int(old_key)]] = value
+    return remapped
+
+
+def remap_owner_id(value, old_to_new):
+    if value is None:
+        return None
+    return old_to_new[int(value)]
+
+
+def serialize_state_for_player(state, viewer_player_id):
+    snapshot = copy.deepcopy(state)
+    order, old_to_new = create_perspective_mapping(len(snapshot['players']), viewer_player_id)
+    original_players = copy.deepcopy(snapshot['players'])
+    snapshot['players'] = []
+    for new_id, old_id in enumerate(order):
+        player = original_players[old_id]
+        player['id'] = new_id
+        player['relations'] = remap_player_map(player['relations'], old_to_new)
+        player['trust'] = remap_player_map(player['trust'], old_to_new)
+        player['stats'] = None
+        snapshot['players'].append(player)
+    for star in snapshot['stars']:
+        star['ownerId'] = remap_owner_id(star['ownerId'], old_to_new)
+        star['invaderOwnerId'] = remap_owner_id(star['invaderOwnerId'], old_to_new)
+    for carrier in snapshot['carriers']:
+        carrier['ownerId'] = remap_owner_id(carrier['ownerId'], old_to_new)
+    snapshot['selection'] = None
+    snapshot['visibility'] = {}
+    return snapshot

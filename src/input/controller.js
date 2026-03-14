@@ -1,6 +1,7 @@
-import { app } from "../core/app-context.js";
-import { HUMAN_PLAYER_ID } from "../core/config.js";
-import { showToast } from "../core/feedback.js";
+import { app } from '../core/app-context.js';
+import { HUMAN_PLAYER_ID } from '../core/config.js';
+import { showToast } from '../core/feedback.js';
+import { isMultiplayerEnabled, sendMultiplayerCommand } from '../core/network.js';
 import {
   carrierWorldPosition,
   createNewGame,
@@ -14,7 +15,7 @@ import {
   normalizeWaypointOrder,
   saveGame,
   waypointOrderUsesAmount
-} from "../game/model.js";
+} from '../game/model.js';
 import {
   batchUpgradeEmpire,
   buildCarrier,
@@ -30,33 +31,33 @@ import {
   transferAllShips,
   transferShips,
   upgradeSelectedStar
-} from "../game/actions.js";
+} from '../game/actions.js';
 import {
   clearResearchQueue,
   queueResearchFocus,
   setResearchFocus
-} from "../game/systems.js";
+} from '../game/systems.js';
 import {
   cameraState,
   centerCurrentSelection,
   centerOnWorld
-} from "../render/scene.js";
-import { clamp, distance2d, sanitizeWholeNumber } from "../core/utils.js";
+} from '../render/scene.js';
+import { clamp, distance2d, sanitizeWholeNumber } from '../core/utils.js';
 
 export function bindUi() {
-  window.addEventListener("resize", onResize);
-  document.body.addEventListener("click", handleActionClick);
-  document.body.addEventListener("input", handleFieldInput);
-  document.body.addEventListener("change", handleFieldInput);
-  app.dom.canvas.addEventListener("pointerdown", onPointerDown);
-  app.dom.canvas.addEventListener("pointermove", onPointerMove);
-  app.dom.canvas.addEventListener("pointerup", onPointerUp);
-  app.dom.canvas.addEventListener("pointercancel", onPointerUp);
-  app.dom.canvas.addEventListener("wheel", onWheel, { passive: false });
+  window.addEventListener('resize', onResize);
+  document.body.addEventListener('click', handleActionClick);
+  document.body.addEventListener('input', handleFieldInput);
+  document.body.addEventListener('change', handleFieldInput);
+  app.dom.canvas.addEventListener('pointerdown', onPointerDown);
+  app.dom.canvas.addEventListener('pointermove', onPointerMove);
+  app.dom.canvas.addEventListener('pointerup', onPointerUp);
+  app.dom.canvas.addEventListener('pointercancel', onPointerUp);
+  app.dom.canvas.addEventListener('wheel', onWheel, { passive: false });
 }
 
 function onResize() {
-  if (typeof app.onResize === "function") {
+  if (typeof app.onResize === 'function') {
     app.onResize();
   }
 }
@@ -67,12 +68,12 @@ function handleFieldInput(event) {
     return;
   }
 
-  if (field === "waypoint-order-type" || field === "waypoint-order-amount") {
+  if (field === 'waypoint-order-type' || field === 'waypoint-order-amount') {
     const carrierId = Number(event.target.dataset.id);
     const draft = getRouteOrderDraft(carrierId);
-    if (field === "waypoint-order-type") {
+    if (field === 'waypoint-order-type') {
       draft.type = event.target.value;
-      syncWaypointAmountFieldDisabled("draft", carrierId, null, draft.type);
+      syncWaypointAmountFieldDisabled('draft', carrierId, null, draft.type);
     } else {
       draft.amount = sanitizeWholeNumber(event.target.value);
     }
@@ -80,21 +81,45 @@ function handleFieldInput(event) {
     return;
   }
 
-  if (field === "empire-batch-upgrade-budget") {
+  if (field === 'empire-batch-upgrade-budget') {
     app.ui.empireBatchUpgradeBudget = event.target.value;
     return;
   }
 
-  if (field === "route-waypoint-type" || field === "route-waypoint-amount") {
-    const carrier = getCarrier(app.state, Number(event.target.dataset.id));
+  if (field === 'route-waypoint-type' || field === 'route-waypoint-amount') {
+    const carrierId = Number(event.target.dataset.id);
     const waypointIndex = Number(event.target.dataset.index);
+
+    if (isMultiplayerEnabled()) {
+      const typeField = document.getElementById('routeWaypointType-' + carrierId + '-' + waypointIndex);
+      const amountField = document.getElementById('routeWaypointAmount-' + carrierId + '-' + waypointIndex);
+      const orderType = field === 'route-waypoint-type' ? event.target.value : (typeField ? typeField.value : 'none');
+      if (field === 'route-waypoint-type') {
+        syncWaypointAmountFieldDisabled('route', carrierId, waypointIndex, orderType);
+      }
+      if (field === 'route-waypoint-amount' && event.type === 'input') {
+        return;
+      }
+      const order = normalizeWaypointOrder({
+        type: orderType,
+        amount: sanitizeWholeNumber(amountField ? amountField.value : event.target.value)
+      });
+      sendMultiplayerCommand('update_waypoint_order', {
+        carrierId,
+        index: waypointIndex,
+        order
+      });
+      return;
+    }
+
+    const carrier = getCarrier(app.state, carrierId);
     if (!carrier || !carrier.route[waypointIndex]) {
       return;
     }
     const order = getWaypointOrder(carrier.route[waypointIndex]);
-    if (field === "route-waypoint-type") {
+    if (field === 'route-waypoint-type') {
       order.type = event.target.value;
-      syncWaypointAmountFieldDisabled("route", carrier.id, waypointIndex, order.type);
+      syncWaypointAmountFieldDisabled('route', carrier.id, waypointIndex, order.type);
     } else {
       order.amount = sanitizeWholeNumber(event.target.value);
     }
@@ -104,118 +129,205 @@ function handleFieldInput(event) {
 }
 
 function togglePanelCollapse(panel) {
-  if (panel === "left") {
+  if (panel === 'left') {
     app.ui.layout.leftCollapsed = !app.ui.layout.leftCollapsed;
     return;
   }
-  if (panel === "right") {
+  if (panel === 'right') {
     app.ui.layout.rightCollapsed = !app.ui.layout.rightCollapsed;
   }
 }
 
-function handleActionClick(event) {
-  const button = event.target.closest("[data-action]");
+async function handleActionClick(event) {
+  const button = event.target.closest('[data-action]');
   if (!button) {
     return;
   }
   const action = button.dataset.action;
   app.ui.forceSelectionRender = true;
 
-  if (action === "toggle-pause") {
-    app.state.paused = !app.state.paused;
-  } else if (action === "set-speed") {
-    app.state.speed = Number(button.dataset.speed);
-    app.state.paused = false;
-  } else if (action === "advance-24") {
-    for (let index = 0; index < 24; index += 1) {
-      app.advanceGameHour();
+  if (action === 'toggle-pause') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('toggle_pause');
+    } else {
+      app.state.paused = !app.state.paused;
     }
-  } else if (action === "save-game") {
-    showToast(saveGame(app.state, true) === "saved" ? "Campaign saved to local storage." : "Save failed.");
-  } else if (action === "new-game") {
-    if (window.confirm("Start a new campaign? The current autosave will be replaced.")) {
-      app.state = normalizeGameState(createNewGame(Date.now()));
-      app.ui.routeModeCarrierId = null;
-      app.ui.routeOrderDrafts = {};
-      app.ui.empireBatchUpgradeBudget = "100";
-      app.ui.overlayStatsOpen = false;
-      app.ui.overlayHelpOpen = true;
-      app.ui.overlayInfraOpen = false;
-      app.ui.activeTab = "empire";
+  } else if (action === 'set-speed') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('set_speed', { speed: Number(button.dataset.speed) });
+    } else {
+      app.state.speed = Number(button.dataset.speed);
+      app.state.paused = false;
     }
-  } else if (action === "open-help") {
+  } else if (action === 'advance-24') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('advance_24');
+    } else {
+      for (let index = 0; index < 24; index += 1) {
+        app.advanceGameHour();
+      }
+    }
+  } else if (action === 'save-game') {
+    if (isMultiplayerEnabled()) {
+      showToast('Local saves are unavailable in multiplayer.');
+    } else {
+      showToast(saveGame(app.state, true) === 'saved' ? 'Campaign saved to local storage.' : 'Save failed.');
+    }
+  } else if (action === 'new-game') {
+    if (window.confirm('Start a new campaign?')) {
+      if (isMultiplayerEnabled()) {
+        await sendMultiplayerCommand('new_game', { seed: Date.now() });
+      } else {
+        app.state = normalizeGameState(createNewGame(Date.now()));
+        app.ui.routeModeCarrierId = null;
+        app.ui.routeOrderDrafts = {};
+        app.ui.empireBatchUpgradeBudget = '100';
+        app.ui.overlayStatsOpen = false;
+        app.ui.overlayHelpOpen = true;
+        app.ui.overlayInfraOpen = false;
+        app.ui.activeTab = 'empire';
+      }
+    }
+  } else if (action === 'open-help') {
     app.ui.overlayInfraOpen = false;
     app.ui.overlayStatsOpen = false;
     app.ui.overlayHelpOpen = true;
-  } else if (action === "close-help") {
+  } else if (action === 'close-help') {
     app.ui.overlayHelpOpen = false;
-  } else if (action === "open-stats") {
+  } else if (action === 'open-stats') {
     app.ui.overlayInfraOpen = false;
     app.ui.overlayHelpOpen = false;
     app.ui.overlayStatsOpen = true;
-  } else if (action === "close-stats") {
+  } else if (action === 'close-stats') {
     app.ui.overlayStatsOpen = false;
-  } else if (action === "open-infra") {
+  } else if (action === 'open-infra') {
     app.ui.overlayStatsOpen = false;
     app.ui.overlayHelpOpen = false;
     app.ui.overlayInfraOpen = true;
-  } else if (action === "close-infra") {
+  } else if (action === 'close-infra') {
     app.ui.overlayInfraOpen = false;
-  } else if (action === "toggle-panel-collapse") {
+  } else if (action === 'toggle-panel-collapse') {
     togglePanelCollapse(button.dataset.panel);
-  } else if (action === "set-tab") {
+  } else if (action === 'set-tab') {
     app.ui.activeTab = button.dataset.tab;
-  } else if (action === "select-star") {
-    app.state.selection = { type: "star", id: Number(button.dataset.id) };
+  } else if (action === 'select-star') {
+    app.state.selection = { type: 'star', id: Number(button.dataset.id) };
     centerOnWorld(getStar(app.state, Number(button.dataset.id)));
-  } else if (action === "select-carrier") {
-    app.state.selection = { type: "carrier", id: Number(button.dataset.id) };
+  } else if (action === 'select-carrier') {
+    app.state.selection = { type: 'carrier', id: Number(button.dataset.id) };
     centerOnWorld(carrierWorldPosition(app.state, getCarrier(app.state, Number(button.dataset.id))));
-  } else if (action === "clear-selection") {
+  } else if (action === 'clear-selection') {
     app.state.selection = null;
     app.ui.routeModeCarrierId = null;
-  } else if (action === "center-selection") {
+  } else if (action === 'center-selection') {
     centerCurrentSelection();
-  } else if (action === "upgrade-star") {
-    upgradeSelectedStar(app.state, Number(button.dataset.id), button.dataset.field);
-  } else if (action === "batch-upgrade-empire") {
-    const budgetField = document.getElementById("empireBatchUpgradeBudget");
+  } else if (action === 'upgrade-star') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('upgrade_star', { starId: Number(button.dataset.id), field: button.dataset.field });
+    } else {
+      upgradeSelectedStar(app.state, Number(button.dataset.id), button.dataset.field);
+    }
+  } else if (action === 'batch-upgrade-empire') {
+    const budgetField = document.getElementById('empireBatchUpgradeBudget');
     const budget = sanitizeWholeNumber(budgetField ? budgetField.value : app.ui.empireBatchUpgradeBudget);
     app.ui.empireBatchUpgradeBudget = String(budget);
-    batchUpgradeEmpire(app.state, button.dataset.field, budget);
-  } else if (action === "build-gate") {
-    buildGate(app.state, Number(button.dataset.id));
-  } else if (action === "build-carrier") {
-    buildCarrier(app.state, Number(button.dataset.id));
-  } else if (action === "transfer-ships") {
-    transferShips(app.state, Number(button.dataset.id), Number(button.dataset.amount));
-  } else if (action === "set-transfer-target") {
-    setTransferTarget(app.state, Number(button.dataset.id), button.dataset.target);
-  } else if (action === "transfer-all") {
-    transferAllShips(app.state, Number(button.dataset.id), button.dataset.target);
-  } else if (action === "toggle-route") {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('batch_upgrade_empire', { field: button.dataset.field, budget });
+    } else {
+      batchUpgradeEmpire(app.state, button.dataset.field, budget);
+    }
+  } else if (action === 'build-gate') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('build_gate', { starId: Number(button.dataset.id) });
+    } else {
+      buildGate(app.state, Number(button.dataset.id));
+    }
+  } else if (action === 'build-carrier') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('build_carrier', { starId: Number(button.dataset.id) });
+    } else {
+      buildCarrier(app.state, Number(button.dataset.id));
+    }
+  } else if (action === 'transfer-ships') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('transfer_ships', { carrierId: Number(button.dataset.id), amount: Number(button.dataset.amount) });
+    } else {
+      transferShips(app.state, Number(button.dataset.id), Number(button.dataset.amount));
+    }
+  } else if (action === 'set-transfer-target') {
+    const carrierId = Number(button.dataset.id);
+    const input = document.getElementById(button.dataset.target === 'carrier' ? 'carrierTarget-' + carrierId : 'starTarget-' + carrierId);
+    const desired = sanitizeWholeNumber(input ? input.value : 0);
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('set_transfer_target', { carrierId, target: button.dataset.target, desired });
+    } else {
+      setTransferTarget(app.state, carrierId, button.dataset.target);
+    }
+  } else if (action === 'transfer-all') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('transfer_all', { carrierId: Number(button.dataset.id), target: button.dataset.target });
+    } else {
+      transferAllShips(app.state, Number(button.dataset.id), button.dataset.target);
+    }
+  } else if (action === 'toggle-route') {
     const carrierId = Number(button.dataset.id);
     getRouteOrderDraft(carrierId);
     app.ui.routeModeCarrierId = app.ui.routeModeCarrierId === carrierId ? null : carrierId;
-    app.state.selection = { type: "carrier", id: carrierId };
-  } else if (action === "launch-carrier") {
-    launchCarrierIfPossible(app.state, getCarrier(app.state, Number(button.dataset.id)));
-  } else if (action === "clear-route") {
-    clearCarrierRoute(app.state, Number(button.dataset.id));
-  } else if (action === "remove-waypoint") {
-    removeWaypoint(app.state, Number(button.dataset.id), Number(button.dataset.index));
-  } else if (action === "set-research") {
-    setResearchFocus(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
-  } else if (action === "queue-research") {
-    queueResearchFocus(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
-  } else if (action === "clear-research-queue") {
-    clearResearchQueue(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
-  } else if (action === "set-relation") {
-    humanSetRelation(app.state, Number(button.dataset.id), button.dataset.relation);
-  } else if (action === "send-credits") {
-    giftCredits(app.state, Number(button.dataset.id));
-  } else if (action === "share-tech") {
-    shareTech(app.state, Number(button.dataset.id));
+    app.state.selection = { type: 'carrier', id: carrierId };
+  } else if (action === 'launch-carrier') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('launch_carrier', { carrierId: Number(button.dataset.id) });
+    } else {
+      launchCarrierIfPossible(app.state, getCarrier(app.state, Number(button.dataset.id)));
+    }
+  } else if (action === 'clear-route') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('clear_route', { carrierId: Number(button.dataset.id) });
+    } else {
+      clearCarrierRoute(app.state, Number(button.dataset.id));
+    }
+  } else if (action === 'remove-waypoint') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('remove_waypoint', { carrierId: Number(button.dataset.id), index: Number(button.dataset.index) });
+    } else {
+      removeWaypoint(app.state, Number(button.dataset.id), Number(button.dataset.index));
+    }
+  } else if (action === 'set-research') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('set_research', { tech: button.dataset.tech });
+    } else {
+      setResearchFocus(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
+    }
+  } else if (action === 'queue-research') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('queue_research', { tech: button.dataset.tech });
+    } else {
+      queueResearchFocus(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
+    }
+  } else if (action === 'clear-research-queue') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('clear_research_queue', { tech: button.dataset.tech });
+    } else {
+      clearResearchQueue(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
+    }
+  } else if (action === 'set-relation') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('set_relation', { targetId: Number(button.dataset.id), relation: button.dataset.relation });
+    } else {
+      humanSetRelation(app.state, Number(button.dataset.id), button.dataset.relation);
+    }
+  } else if (action === 'send-credits') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('send_credits', { targetId: Number(button.dataset.id) });
+    } else {
+      giftCredits(app.state, Number(button.dataset.id));
+    }
+  } else if (action === 'share-tech') {
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('share_tech', { targetId: Number(button.dataset.id) });
+    } else {
+      shareTech(app.state, Number(button.dataset.id));
+    }
   }
 
   ensureSelectionIsValid(app.state);
@@ -308,12 +420,20 @@ function handleMapTap(x, y) {
   if (!target) {
     return;
   }
-  if (app.ui.routeModeCarrierId !== null && target.type === "star") {
-    queueWaypoint(app.state, app.ui.routeModeCarrierId, target.id);
+  if (app.ui.routeModeCarrierId !== null && target.type === 'star') {
+    if (isMultiplayerEnabled()) {
+      sendMultiplayerCommand('queue_waypoint', {
+        carrierId: app.ui.routeModeCarrierId,
+        starId: target.id,
+        order: getRouteOrderDraft(app.ui.routeModeCarrierId)
+      });
+    } else {
+      queueWaypoint(app.state, app.ui.routeModeCarrierId, target.id);
+    }
     return;
   }
   app.state.selection = { type: target.type, id: target.id };
-  if (target.type === "star") {
+  if (target.type === 'star') {
     centerOnWorld(getStar(app.state, target.id));
   } else {
     centerOnWorld(carrierWorldPosition(app.state, getCarrier(app.state, target.id)));
@@ -340,8 +460,8 @@ function hitTest(x, y) {
 }
 
 function syncWaypointAmountFieldDisabled(scope, carrierId, index, orderType) {
-  const suffix = scope === "route" ? carrierId + "-" + index : String(carrierId);
-  const fieldId = scope === "route" ? "routeWaypointAmount-" + suffix : "waypointOrderAmount-" + suffix;
+  const suffix = scope === 'route' ? carrierId + '-' + index : String(carrierId);
+  const fieldId = scope === 'route' ? 'routeWaypointAmount-' + suffix : 'waypointOrderAmount-' + suffix;
   const amountField = document.getElementById(fieldId);
   if (!amountField) {
     return;

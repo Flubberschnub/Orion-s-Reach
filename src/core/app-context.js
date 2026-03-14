@@ -2,6 +2,16 @@ export const app = {
   dom: {},
   ctx: null,
   state: null,
+  net: {
+    enabled: false,
+    connected: false,
+    roomId: null,
+    token: null,
+    playerName: null,
+    host: false,
+    stream: null,
+    seq: 0
+  },
   ui: {
     activeTab: "empire",
     overlayHelpOpen: false,

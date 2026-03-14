@@ -60,10 +60,12 @@ export function renderHud() {
   app.dom.clockLabel.textContent = formatClock(state.clockHours);
   app.dom.creditsLabel.textContent = String(human.credits);
   app.dom.researchLabel.textContent = describeResearchStatus(human);
+  app.dom.networkLabel.textContent = describeNetworkStatus();
   app.dom.pauseBtn.textContent = state.paused ? "Resume" : "Pause";
 
   renderChromeLayout();
   updateSpeedButtons();
+  updateMultiplayerControls();
   if (!freezePanels) {
     renderSelection();
     renderTabs();
@@ -95,6 +97,39 @@ function updateSpeedButtons() {
   const buttons = document.querySelectorAll(".speed-btn");
   for (let index = 0; index < buttons.length; index += 1) {
     buttons[index].classList.toggle("active", Number(buttons[index].dataset.speed) === app.state.speed);
+  }
+}
+
+function describeNetworkStatus() {
+  if (!app.net.enabled) {
+    return "Single-Player";
+  }
+  const role = app.net.host ? "Host" : "Client";
+  const status = app.net.connected ? role : "Reconnecting";
+  return "Room " + app.net.roomId + " - " + status;
+}
+
+function updateMultiplayerControls() {
+  const hostLocked = app.net.enabled && !app.net.host;
+  const saveLocked = app.net.enabled;
+  const hostOnlyTitle = hostLocked ? "Host only in multiplayer." : "";
+  const saveTitle = saveLocked ? "Unavailable in multiplayer." : "";
+
+  setControlDisabled(app.dom.pauseBtn, hostLocked, hostOnlyTitle);
+  document.querySelectorAll(".speed-btn").forEach((button) => setControlDisabled(button, hostLocked, hostOnlyTitle));
+  document.querySelectorAll('[data-action="advance-24"], [data-action="new-game"]').forEach((button) => setControlDisabled(button, hostLocked, hostOnlyTitle));
+  document.querySelectorAll('[data-action="save-game"]').forEach((button) => setControlDisabled(button, saveLocked, saveTitle));
+}
+
+function setControlDisabled(button, disabled, title) {
+  if (!button) {
+    return;
+  }
+  button.disabled = !!disabled;
+  if (title) {
+    button.title = title;
+  } else {
+    button.removeAttribute("title");
   }
 }
 
