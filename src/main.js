@@ -84,6 +84,7 @@ function cacheDom() {
   app.dom.tabContent = document.getElementById('tabContent');
   app.dom.tabStrip = document.getElementById('tabStrip');
   app.dom.pauseBtn = document.getElementById('pauseBtn');
+  app.dom.speedSelect = document.getElementById('speedSelect');
   app.dom.helpOverlay = document.getElementById('helpOverlay');
   app.dom.statsOverlay = document.getElementById('statsOverlay');
   app.dom.statsContent = document.getElementById('statsContent');

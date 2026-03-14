@@ -1,11 +1,11 @@
 import { app } from './app-context.js';
+import { normalizeGameSettings } from './game-settings.js';
 import { showToast } from './feedback.js';
 
 const NAME_STORAGE_KEY = 'orions-reach-mp-name';
+const PASSWORD_STORAGE_PREFIX = 'orions-reach-mp-password:';
 const MIN_MULTIPLAYER_PLAYERS = 2;
 const MAX_MULTIPLAYER_PLAYERS = 24;
-const STARS_PER_PLAYER = 9;
-const MIN_STAR_COUNT = 36;
 
 export function isMultiplayerEnabled() {
   return app.net.enabled;
@@ -44,8 +44,13 @@ export function sanitizePlayerCount(value) {
   return Math.max(MIN_MULTIPLAYER_PLAYERS, Math.min(MAX_MULTIPLAYER_PLAYERS, parsed));
 }
 
-export function estimateStarsForPlayers(playerCount) {
-  return Math.max(MIN_STAR_COUNT, sanitizePlayerCount(playerCount) * STARS_PER_PLAYER);
+export function rememberRoomPassword(room, password) {
+  const key = PASSWORD_STORAGE_PREFIX + sanitizeRoomCode(room);
+  if (password) {
+    sessionStorage.setItem(key, String(password).trim().slice(0, 64));
+  } else {
+    sessionStorage.removeItem(key);
+  }
 }
 
 export function generateRoomCode() {
@@ -76,13 +81,16 @@ export function navigateToRoom(config) {
   window.location.href = buildRoomUrl(config);
 }
 
-export async function createRoom({ room, playerCount }) {
+export async function createRoom({ room, settings, password }) {
+  const normalizedSettings = normalizeGameSettings(settings || {});
   const response = await fetch('/api/create-room', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       room: sanitizeRoomCode(room),
-      playerCount: sanitizePlayerCount(playerCount)
+      playerCount: sanitizePlayerCount(normalizedSettings.playerCount),
+      settings: normalizedSettings,
+      password: String(password || '').trim().slice(0, 64)
     })
   });
   const payload = await response.json();
@@ -114,7 +122,8 @@ export async function startMultiplayer(onSnapshot) {
       room: config.room,
       token: config.token,
       name: config.name,
-      empire: config.empire
+      empire: config.empire,
+      password: config.password
     })
   });
   const payload = await response.json();
@@ -201,7 +210,8 @@ function readJoinConfig() {
     room: normalizedRoom,
     token,
     name,
-    empire
+    empire,
+    password: sessionStorage.getItem(PASSWORD_STORAGE_PREFIX + normalizedRoom) || ''
   };
 }
 
@@ -238,4 +248,6 @@ function applySnapshotConfig(joinConfig, snapshot) {
 function applyRoomConfig(config) {
   app.net.playerCount = config && config.playerCount ? Number(config.playerCount) : 0;
   app.net.starCount = config && config.starCount ? Number(config.starCount) : 0;
+  app.net.gameName = config && config.gameName ? String(config.gameName) : '';
+  app.net.settings = config && config.settings ? config.settings : null;
 }

@@ -8,6 +8,7 @@ import {
   STORAGE_KEY,
   TECHS
 } from "../core/config.js";
+import { getStateSettings, isTechEnabled as isTechEnabledForState } from "../core/game-settings.js";
 import {
   clamp,
   distanceBetweenStars,
@@ -269,11 +270,13 @@ export function normalizeGameState(state) {
   state.nextCarrierId = state.nextCarrierId || 1;
 
   state.players.forEach((player) => {
-    player.researchFocus = isValidTechId(player.researchFocus) ? player.researchFocus : TECHS[0].id;
-    player.queuedResearchFocus = isValidTechId(player.queuedResearchFocus) && player.queuedResearchFocus !== player.researchFocus
+    const focusHidden = player.researchFocus === null;
+    player.researchFocus = focusHidden ? null : (isValidTechId(player.researchFocus) ? player.researchFocus : TECHS[0].id);
+    player.queuedResearchFocus = !focusHidden && isValidTechId(player.queuedResearchFocus) && player.queuedResearchFocus !== player.researchFocus
       ? player.queuedResearchFocus
       : null;
-    player.researchProgress = sanitizeResearchProgress(player.researchProgress);
+    player.researchProgress = focusHidden ? 0 : sanitizeResearchProgress(player.researchProgress);
+    player.hostilityUntil = player.hostilityUntil || {};
   });
 
   state.stars.forEach((star) => {
@@ -307,8 +310,14 @@ function computeVisibility(state, playerId) {
   const player = getPlayer(state, playerId);
   const range = scanningRange(player);
   const visible = {};
-  const owned = ownedStarsFor(state, playerId);
-  const carriers = carriersForOwner(state, playerId);
+  const alliedIds = [playerId];
+  for (let index = 0; index < state.players.length; index += 1) {
+    if (index !== playerId && areAllied(state, playerId, index)) {
+      alliedIds.push(index);
+    }
+  }
+  const owned = alliedIds.flatMap((ownerId) => ownedStarsFor(state, ownerId));
+  const carriers = alliedIds.flatMap((ownerId) => carriersForOwner(state, ownerId));
 
   for (let ownedIndex = 0; ownedIndex < owned.length; ownedIndex += 1) {
     visible[owned[ownedIndex].id] = true;
@@ -607,17 +616,48 @@ export function researchCost(level) {
   return 24 + level * 18;
 }
 
+export function researchCostForTech(state, techId, level) {
+  const settings = getStateSettings(state);
+  const multiplier = settings.researchCosts[techId] === 'cheap'
+    ? 0.75
+    : settings.researchCosts[techId] === 'expensive'
+      ? 1.35
+      : 1;
+  return Math.max(1, Math.ceil(researchCost(level) * multiplier));
+}
+
 export function upgradeCost(star, field, player) {
   const baseCost = (field === "industry" ? 22 : field === "science" ? 18 : 16) + star[field] * 10;
   return Math.max(5, Math.ceil(baseCost * resourceCostMultiplier(star, player)));
+}
+
+export function configuredUpgradeCost(state, star, field, player) {
+  const settings = getStateSettings(state);
+  const baseCost = (field === "industry" ? 22 : field === "science" ? 18 : 16) + star[field] * 10;
+  const multiplier = settings.developmentCosts[field] === 'cheap'
+    ? 0.8
+    : settings.developmentCosts[field] === 'expensive'
+      ? 1.25
+      : 1;
+  return Math.max(5, Math.ceil(baseCost * resourceCostMultiplier(star, player, state) * multiplier));
 }
 
 export function gateCost(player) {
   return Math.max(25, Math.ceil(75 * terraformingGateDiscount(player)));
 }
 
+export function configuredGateCost(state, player) {
+  const settings = getStateSettings(state);
+  const baseCost = settings.gateBuild === 'cheap' ? 38 : 75;
+  return Math.max(25, Math.ceil(baseCost * terraformingGateDiscount(player, state)));
+}
+
 export function carrierCost() {
   return 25;
+}
+
+export function configuredCarrierCost(state) {
+  return getStateSettings(state).carrierCost;
 }
 
 export function canUpgradeStar(player, star, field) {
@@ -636,6 +676,69 @@ export function isHostile(state, firstId, secondId) {
     return true;
   }
   return getPlayer(state, firstId).relations[secondId] === "war";
+}
+
+export function hostilityNoticeRemaining(state, firstId, secondId) {
+  const player = getPlayer(state, firstId);
+  if (!player || !player.hostilityUntil || secondId === null || secondId === undefined) {
+    return 0;
+  }
+  const until = Number(player.hostilityUntil[secondId] || 0);
+  return Math.max(0, until - state.clockHours);
+}
+
+export function canTradeWithPlayer(state, actorId, targetId) {
+  const settings = getStateSettings(state);
+  if (!settings.tradeScanning) {
+    return true;
+  }
+  const actor = getPlayer(state, actorId);
+  const targetStars = ownedStarsFor(state, targetId);
+  if (!targetStars.length) {
+    return false;
+  }
+  const range = scanningRange(actor);
+  for (let starIndex = 0; starIndex < state.stars.length; starIndex += 1) {
+    const star = state.stars[starIndex];
+    if (star.ownerId !== actorId) {
+      continue;
+    }
+    for (let targetIndex = 0; targetIndex < targetStars.length; targetIndex += 1) {
+      if (distanceBetweenStars(star, targetStars[targetIndex]) <= range) {
+        return true;
+      }
+    }
+  }
+  const carriers = carriersForOwner(state, actorId);
+  for (let carrierIndex = 0; carrierIndex < carriers.length; carrierIndex += 1) {
+    const point = carrierWorldPosition(state, carriers[carrierIndex]);
+    for (let targetIndex = 0; targetIndex < targetStars.length; targetIndex += 1) {
+      if (distanceToPoint(targetStars[targetIndex], point) <= range) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function techShareCost(state, actorId, targetId) {
+  const settings = getStateSettings(state);
+  const actor = getPlayer(state, actorId);
+  const other = getPlayer(state, targetId);
+  if (!actor || !other || !actor.researchFocus) {
+    return 0;
+  }
+  if (settings.tradeCost === 'free') {
+    return 0;
+  }
+  if (settings.tradeCost === 'flat_20') {
+    return 20;
+  }
+  return Math.max(25, (other.tech[actor.researchFocus] + 1) * 25);
+}
+
+export function isTechEnabled(state, techId) {
+  return isTechEnabledForState(state, techId);
 }
 
 export function carrierCurrentEtaHours(state, carrier) {
@@ -692,17 +795,19 @@ export function naturalResourcesValue(star) {
   return sanitizeNaturalResources(star && star.naturalResources, 0, star);
 }
 
-export function effectiveNaturalResources(star, player) {
-  const terraformingLevel = player && player.tech ? Math.max(0, player.tech.terraforming) : 0;
+export function effectiveNaturalResources(star, player, state = null) {
+  const settings = state ? getStateSettings(state) : null;
+  const terraformingLevel = (!settings || settings.terraformingEnabled) && player && player.tech ? Math.max(0, player.tech.terraforming) : 0;
   return terraformingLevel * 5 + naturalResourcesValue(star);
 }
 
-function resourceCostMultiplier(star, player) {
-  return clamp(1.3 - effectiveNaturalResources(star, player) * 0.02, 0.45, 1.15);
+function resourceCostMultiplier(star, player, state = null) {
+  return clamp(1.3 - effectiveNaturalResources(star, player, state) * 0.02, 0.45, 1.15);
 }
 
-function terraformingGateDiscount(player) {
-  if (!player || !player.tech) {
+function terraformingGateDiscount(player, state = null) {
+  const settings = state ? getStateSettings(state) : null;
+  if ((!player || !player.tech) || (settings && !settings.terraformingEnabled)) {
     return 1;
   }
   return clamp(1 - Math.max(0, player.tech.terraforming - 1) * 0.06, 0.5, 1);

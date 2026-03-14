@@ -1,4 +1,5 @@
 import { app } from "../core/app-context.js";
+import { TICKS_PER_HOUR_OPTIONS, formatTicksPerHour } from "../core/game-settings.js";
 import {
   HUMAN_PLAYER_ID,
   PRODUCTION_CYCLE_HOURS,
@@ -7,31 +8,35 @@ import {
   WAYPOINT_ORDER_OPTIONS
 } from "../core/config.js";
 import {
+  canTradeWithPlayer,
   canUpgradeStar,
-  carrierCost,
   carriersForOwner,
   computePlayerStats,
   computePower,
+  configuredCarrierCost,
+  configuredGateCost,
+  configuredUpgradeCost,
   carrierCurrentEtaHours,
   carrierFinalEtaHours,
   describeCarrierLocation,
   describeWaypointOrder,
   dockedCarriersAtStar,
   effectiveNaturalResources,
-  gateCost,
   getCarrier,
   getPlayer,
   getRouteOrderDraft,
   getStar,
   getWaypointOrder,
   getWaypointStarId,
+  hostilityNoticeRemaining,
   hyperspaceRange,
+  isTechEnabled,
   naturalResourcesValue,
   ownedStarsFor,
-  researchCost,
+  researchCostForTech,
   scanningRange,
+  techShareCost,
   totalDefendingShipsAtStar,
-  upgradeCost,
   waypointOrderUsesAmount
 } from "../game/model.js";
 import {
@@ -94,10 +99,30 @@ function renderChromeLayout() {
 }
 
 function updateSpeedButtons() {
-  const buttons = document.querySelectorAll(".speed-btn");
-  for (let index = 0; index < buttons.length; index += 1) {
-    buttons[index].classList.toggle("active", Number(buttons[index].dataset.speed) === app.state.speed);
+  if (!app.dom.speedSelect) {
+    return;
   }
+  ensureSpeedOptions();
+  const currentSpeed = String(Math.max(1, Number(app.state.speed) || 1));
+  if (!Array.from(app.dom.speedSelect.options).some((option) => option.value === currentSpeed)) {
+    const dynamicOption = document.createElement("option");
+    dynamicOption.value = currentSpeed;
+    dynamicOption.textContent = formatTicksPerHour(currentSpeed);
+    app.dom.speedSelect.appendChild(dynamicOption);
+  }
+  app.dom.speedSelect.value = currentSpeed;
+}
+
+function ensureSpeedOptions() {
+  if (!app.dom.speedSelect || app.dom.speedSelect.options.length) {
+    return;
+  }
+  TICKS_PER_HOUR_OPTIONS.forEach((optionData) => {
+    const option = document.createElement("option");
+    option.value = String(optionData.value);
+    option.textContent = optionData.label;
+    app.dom.speedSelect.appendChild(option);
+  });
 }
 
 function describeNetworkStatus() {
@@ -106,8 +131,9 @@ function describeNetworkStatus() {
   }
   const role = app.net.host ? "Host" : "Client";
   const status = app.net.connected ? role : "Reconnecting";
+  const name = app.net.gameName ? app.net.gameName : "Room " + app.net.roomId;
   const scale = app.net.playerCount ? ' - ' + app.net.playerCount + 'p' : '';
-  return "Room " + app.net.roomId + scale + " - " + status;
+  return name + scale + " - " + status;
 }
 
 function updateMultiplayerControls() {
@@ -117,7 +143,7 @@ function updateMultiplayerControls() {
   const saveTitle = saveLocked ? "Unavailable in multiplayer." : "";
 
   setControlDisabled(app.dom.pauseBtn, hostLocked, hostOnlyTitle);
-  document.querySelectorAll(".speed-btn").forEach((button) => setControlDisabled(button, hostLocked, hostOnlyTitle));
+  setControlDisabled(app.dom.speedSelect, hostLocked, hostOnlyTitle);
   document.querySelectorAll('[data-action="advance-24"], [data-action="new-game"]').forEach((button) => setControlDisabled(button, hostLocked, hostOnlyTitle));
   document.querySelectorAll('[data-action="save-game"]').forEach((button) => setControlDisabled(button, saveLocked, saveTitle));
 }
@@ -244,13 +270,14 @@ function renderStarSelection(star) {
   const dockedCarriers = dockedCarriersAtStar(app.state, star.id);
   const human = getPlayer(app.state, HUMAN_PLAYER_ID);
   const resourcePlayer = owner || human;
+  const gateConstructionEnabled = !app.state.config || !app.state.config.settings || app.state.config.settings.gateBuild !== "disabled";
   const actions = canManage
     ? [
-      actionButton("upgrade-star", "Eco +" + upgradeCost(star, "economy", human), { id: star.id, field: "economy" }, canUpgradeStar(human, star, "economy")),
-      actionButton("upgrade-star", "Ind +" + upgradeCost(star, "industry", human), { id: star.id, field: "industry" }, canUpgradeStar(human, star, "industry")),
-      actionButton("upgrade-star", "Sci +" + upgradeCost(star, "science", human), { id: star.id, field: "science" }, canUpgradeStar(human, star, "science")),
-      actionButton("build-gate", star.gate ? "Gate On" : "Gate " + gateCost(human), { id: star.id }, !star.gate),
-      actionButton("build-carrier", "Carrier " + carrierCost(), { id: star.id }, true)
+      actionButton("upgrade-star", "Eco +" + configuredUpgradeCost(app.state, star, "economy", human), { id: star.id, field: "economy" }, canUpgradeStar(human, star, "economy")),
+      actionButton("upgrade-star", "Ind +" + configuredUpgradeCost(app.state, star, "industry", human), { id: star.id, field: "industry" }, canUpgradeStar(human, star, "industry")),
+      actionButton("upgrade-star", "Sci +" + configuredUpgradeCost(app.state, star, "science", human), { id: star.id, field: "science" }, canUpgradeStar(human, star, "science")),
+      actionButton("build-gate", star.gate ? "Gate On" : "Gate " + configuredGateCost(app.state, human), { id: star.id }, !star.gate && gateConstructionEnabled),
+      actionButton("build-carrier", "Carrier " + configuredCarrierCost(app.state), { id: star.id }, true)
     ].join("")
     : "";
 
@@ -262,7 +289,7 @@ function renderStarSelection(star) {
     metricBlock("Ships", totalDefendingShipsAtStar(app.state, star)),
     metricBlock("Owner", owner ? owner.name.split(" ")[0] : "Neutral"),
     metricBlock("Natural", naturalResourcesValue(star)),
-    metricBlock("Eff. Res", effectiveNaturalResources(star, resourcePlayer)),
+    metricBlock("Eff. Res", effectiveNaturalResources(star, resourcePlayer, app.state)),
     metricBlock("Economy", star.economy),
     metricBlock("Industry", star.industry),
     metricBlock("Science", star.science),
@@ -403,8 +430,8 @@ function renderEmpireStatsCard(player) {
   const stats = player.stats || computePlayerStats(app.state, player.id);
   const creditsCycle = stats.economy * (6 + player.tech.banking * 2);
   const shipsCycle = shipsProducedPerCycle(player, stats);
-  const researchCycle = researchProducedPerCycle(player, stats);
-  const researchTick = researchProducedPerTick(player, stats);
+  const researchCycle = researchProducedPerCycle(app.state, player, stats);
+  const researchTick = researchProducedPerTick(app.state, player, stats);
   return [
     '<div class="selection-card compact-card empire-stats-card">',
     '<div class="empire-stats-header">',
@@ -423,7 +450,7 @@ function renderEmpireStatsCard(player) {
     statsLine("Credits", formatRate(creditsCycle / PRODUCTION_CYCLE_HOURS) + ' / tick', creditsCycle + ' / cycle'),
     statsLine("Ships", formatRate(shipsProducedPerTick(player, stats)) + ' / tick', formatRate(shipsCycle) + ' / cycle'),
     statsLine("Research", formatRate(researchTick) + ' / tick', formatRate(researchCycle) + ' / cycle'),
-    statsLine("Research Progress", formatResearchProgress(player.researchProgress) + ' / ' + researchCost(player.tech[player.researchFocus]), 'Toward ' + titleCase(player.researchFocus)),
+    statsLine("Research Progress", player.researchFocus ? formatResearchProgress(player.researchProgress) + ' / ' + researchCostForTech(app.state, player.researchFocus, player.tech[player.researchFocus]) : 'Hidden', player.researchFocus ? 'Toward ' + titleCase(player.researchFocus) : 'Research hidden'),
     '</div>',
     '<div class="tech-pill-row">' + TECHS.map((tech) => '<span class="pill-tag">' + tech.name.charAt(0) + String(player.tech[tech.id]) + '</span>').join("") + '</div>',
     '</div>'
@@ -524,7 +551,7 @@ function cheapestEmpireUpgradeCost(human, field) {
   const stars = ownedStarsFor(app.state, HUMAN_PLAYER_ID);
   let bestCost = Infinity;
   for (let index = 0; index < stars.length; index += 1) {
-    const cost = upgradeCost(stars[index], field, human);
+    const cost = configuredUpgradeCost(app.state, stars[index], field, human);
     if (cost < bestCost) {
       bestCost = cost;
     }
@@ -535,47 +562,55 @@ function cheapestEmpireUpgradeCost(human, field) {
 function renderTechTab() {
   const player = getPlayer(app.state, HUMAN_PLAYER_ID);
   const stats = player.stats || computePlayerStats(app.state, HUMAN_PLAYER_ID);
-  const researchPerTick = researchProducedPerTick(player, stats);
-  const researchPerCycle = researchProducedPerCycle(player, stats);
+  const researchPerTick = researchProducedPerTick(app.state, player, stats);
+  const researchPerCycle = researchProducedPerCycle(app.state, player, stats);
   app.dom.tabContent.innerHTML = [
     '<div class="selection-card compact-card"><strong class="selection-title">Research Control</strong><div class="selection-meta">Active: ' + escapeHtml(titleCase(player.researchFocus)) + ' - Next queued: ' + escapeHtml(player.queuedResearchFocus ? titleCase(player.queuedResearchFocus) : 'None') + '</div><div class="selection-meta">Rate: ' + escapeHtml(formatRate(researchPerTick)) + ' / tick - ' + escapeHtml(formatRate(researchPerCycle)) + ' / cycle</div></div>',
     TECHS.map((tech) => {
       const level = player.tech[tech.id];
+      const techEnabled = isTechEnabled(app.state, tech.id);
       const focus = player.researchFocus === tech.id;
       const queued = player.queuedResearchFocus === tech.id;
-      const cost = researchCost(level);
-      const progress = focus ? Math.min(100, Math.round(player.researchProgress / cost * 100)) : 0;
-      const status = focus ? 'Active research' : queued ? 'Queued next' : 'Next cost ' + cost;
-      const queueAction = !focus
+      const cost = researchCostForTech(app.state, tech.id, level);
+      const progress = focus && cost > 0 ? Math.min(100, Math.round(player.researchProgress / cost * 100)) : 0;
+      const status = !techEnabled ? 'Disabled for this room' : focus ? 'Active research' : queued ? 'Queued next' : 'Next cost ' + cost;
+      const queueAction = techEnabled && !focus
         ? (queued
           ? '<button class="action-btn" data-action="clear-research-queue" data-tech="' + tech.id + '">Clear Queue</button>'
           : '<button class="action-btn" data-action="queue-research" data-tech="' + tech.id + '">Queue Next</button>')
         : '';
+      const focusDisabled = focus || !techEnabled;
       return '<div class="tech-row compact-card"><strong>' + escapeHtml(tech.name) + ' - L' + level + '</strong><div class="selection-meta">' + escapeHtml(tech.description) + '</div>' +
-        (focus ? '<div class="progress-track"><div class="progress-fill" style="width:' + progress + '%"></div></div>' : '') +
-        '<div class="tech-actions"><span class="pill-tag">' + status + '</span><button class="action-btn ' + (focus ? '' : 'primary') + '" data-action="set-research" data-tech="' + tech.id + '"' + (focus ? ' disabled' : '') + '>' + (focus ? 'Researching' : 'Focus Now') + '</button>' + queueAction + '</div></div>';
+        (focus && techEnabled ? '<div class="progress-track"><div class="progress-fill" style="width:' + progress + '%"></div></div>' : '') +
+        '<div class="tech-actions"><span class="pill-tag">' + status + '</span><button class="action-btn ' + (focusDisabled ? '' : 'primary') + '" data-action="set-research" data-tech="' + tech.id + '"' + (focusDisabled ? ' disabled' : '') + '>' + (focus ? 'Researching' : techEnabled ? 'Focus Now' : 'Unavailable') + '</button>' + queueAction + '</div></div>';
     }).join("")
   ].join("");
 }
 
 function renderDiplomacyTab() {
   const cards = [];
+  const settings = app.state.config && app.state.config.settings ? app.state.config.settings : null;
   for (let index = 0; index < app.state.players.length; index += 1) {
     if (index === HUMAN_PLAYER_ID) {
       continue;
     }
     const other = getPlayer(app.state, index);
-    const relationKey = getPlayer(app.state, HUMAN_PLAYER_ID).relations[index];
+    const human = getPlayer(app.state, HUMAN_PLAYER_ID);
+    const relationKey = human.relations[index];
     const relation = RELATIONS[relationKey];
+    const tradeOpen = canTradeWithPlayer(app.state, HUMAN_PLAYER_ID, index);
+    const allianceEnabled = !settings || settings.formalAlliances !== false;
+    const ceasefire = hostilityNoticeRemaining(app.state, HUMAN_PLAYER_ID, index);
+    const meta = 'Power ' + computePower(app.state, index) + ' - Trust ' + Math.round(human.trust[index] * 100) + '%' + (ceasefire > 0 ? ' - Hostilities in ' + ceasefire + 'h' : '');
     cards.push(
       '<div class="diplomacy-card compact-card"><strong>' + escapeHtml(other.name) + '</strong>' +
-      '<div class="diplomacy-meta">Power ' + computePower(app.state, index) + ' - Trust ' + Math.round(getPlayer(app.state, HUMAN_PLAYER_ID).trust[index] * 100) + '%</div>' +
+      '<div class="diplomacy-meta">' + escapeHtml(meta) + '</div>' +
       '<div class="diplomacy-actions"><span class="relation-pill" style="border-color:' + relation.color + '; color:' + relation.color + '">' + relation.name + '</span>' +
       actionButton("set-relation", "War", { id: index, relation: "war" }, relationKey !== "war") +
       actionButton("set-relation", "Truce", { id: index, relation: "truce" }, relationKey !== "truce") +
-      actionButton("set-relation", "Alliance", { id: index, relation: "alliance" }, relationKey !== "alliance") +
-      actionButton("send-credits", "Gift 25", { id: index }, true) +
-      actionButton("share-tech", "Share Tech", { id: index }, relationKey === "alliance") +
+      actionButton("set-relation", "Alliance", { id: index, relation: "alliance" }, allianceEnabled && relationKey !== "alliance") +
+      actionButton("send-credits", tradeOpen ? "Gift 25" : "Gift Locked", { id: index }, tradeOpen) +
+      actionButton("share-tech", relationKey === "alliance" ? "Share Tech " + techShareCost(app.state, HUMAN_PLAYER_ID, index) : "Share Tech", { id: index }, relationKey === "alliance" && tradeOpen) +
       '</div></div>'
     );
   }
@@ -587,7 +622,7 @@ function renderIntelTab() {
     '<div class="selection-card compact-card"><strong class="selection-title">Empire Ledger</strong><div class="selection-meta">This board tracks total stars, fleets, carriers, hourly ship output, and approximate military strength for every surviving empire.</div></div>',
     app.state.players.map((player) => {
       return '<div class="table-like compact-table-like">' +
-        '<div class="table-cell"><strong>' + escapeHtml(player.name) + '</strong><div class="small-print">' + escapeHtml(titleCase(player.researchFocus)) + '</div></div>' +
+        '<div class="table-cell"><strong>' + escapeHtml(player.name) + '</strong><div class="small-print">' + escapeHtml(player.researchFocus ? titleCase(player.researchFocus) : 'Research Hidden') + '</div></div>' +
         '<div class="table-cell">Stars<br><strong>' + player.stats.stars + '</strong></div>' +
         '<div class="table-cell">Ships<br><strong>' + player.stats.ships + '</strong></div>' +
         '<div class="table-cell">Carriers<br><strong>' + player.stats.carriers + '</strong></div>' +
@@ -619,6 +654,9 @@ function renderWaypointOrderOptions(selectedType) {
 }
 
 function describeResearchPlan(player) {
+  if (!player.researchFocus) {
+    return 'Research hidden';
+  }
   let description = titleCase(player.researchFocus) + ' focus';
   if (player.queuedResearchFocus) {
     description += ' -> ' + titleCase(player.queuedResearchFocus) + ' queued';
@@ -627,11 +665,14 @@ function describeResearchPlan(player) {
 }
 
 function describeResearchStatus(player) {
+  if (!player.researchFocus) {
+    return 'Research hidden';
+  }
   return titleCase(player.researchFocus) +
     ' ' +
     formatResearchProgress(player.researchProgress) +
     ' / ' +
-    researchCost(player.tech[player.researchFocus]) +
+    researchCostForTech(app.state, player.researchFocus, player.tech[player.researchFocus]) +
     (player.queuedResearchFocus ? ' -> ' + titleCase(player.queuedResearchFocus) : '');
 }
 

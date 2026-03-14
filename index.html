@@ -33,36 +33,9 @@
         <div id="startNotice" class="start-notice hidden" data-tone="info"></div>
 
         <div class="start-grid">
-          <form id="hostRoomForm" class="start-card">
-            <div class="start-card-header">
-              <span class="eyebrow">Host</span>
-              <strong>Start a New Room</strong>
-            </div>
-            <label class="field-stack">
-              <span class="small-print">Room Code</span>
-              <div class="start-inline-field">
-                <input class="field-input start-input" id="hostRoomCode" type="text" maxlength="24" autocomplete="off" placeholder="ROOM42">
-                <button class="micro-btn" id="hostRoomRefreshBtn" type="button">Randomize</button>
-              </div>
-            </label>
-            <label class="field-stack">
-              <span class="small-print">Commanders</span>
-              <input class="start-range" id="hostPlayerCount" type="range" min="2" max="24" step="1" value="6">
-            </label>
-            <div class="start-metrics">
-              <div class="start-metric">
-                <span class="small-print">Lobby Size</span>
-                <strong id="hostPlayerCountValue">6 players</strong>
-              </div>
-              <div class="start-metric">
-                <span class="small-print">Galaxy Size</span>
-                <strong id="hostStarCount">54 stars</strong>
-              </div>
-            </div>
-            <button class="action-btn primary start-submit" type="submit">Create Room</button>
-          </form>
+          <form id="hostRoomForm" class="start-card start-card-host"></form>
 
-          <form id="joinRoomForm" class="start-card">
+          <form id="joinRoomForm" class="start-card start-card-side">
             <div class="start-card-header">
               <span class="eyebrow">Join</span>
               <strong>Enter an Existing Room</strong>
@@ -71,8 +44,12 @@
               <span class="small-print">Room Code</span>
               <input class="field-input start-input" id="joinRoomCode" type="text" maxlength="24" autocomplete="off" placeholder="ROOM42">
             </label>
+            <label class="field-stack">
+              <span class="small-print">Password</span>
+              <input class="field-input start-input" id="joinRoomPassword" type="password" maxlength="64" autocomplete="current-password" placeholder="Only for protected rooms">
+            </label>
             <div class="start-note">
-              Joining picks the next open empire slot automatically. You can still use a direct room URL if you already have one.
+              Joining claims the next open empire slot automatically. If the room is protected, enter the host password before connecting.
             </div>
             <button class="action-btn primary start-submit" type="submit">Join Room</button>
           </form>
@@ -115,9 +92,10 @@
 
       <div class="control-strip">
         <button class="chrome-btn" id="pauseBtn" data-action="toggle-pause">Pause</button>
-        <button class="chrome-btn speed-btn active" data-action="set-speed" data-speed="1">1x</button>
-        <button class="chrome-btn speed-btn" data-action="set-speed" data-speed="2">2x</button>
-        <button class="chrome-btn speed-btn" data-action="set-speed" data-speed="5">5x</button>
+        <label class="chrome-select-wrap" for="speedSelect">
+          <span class="chrome-select-label">Ticks / Hr</span>
+          <select class="chrome-select" id="speedSelect" data-field="live-speed" aria-label="Ticks per real-world hour"></select>
+        </label>
         <button class="chrome-btn" data-action="advance-24">+24h</button>
         <button class="chrome-btn" data-action="save-game">Save</button>
         <button class="chrome-btn" data-action="open-stats">Stats</button>

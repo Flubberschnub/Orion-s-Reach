@@ -1,5 +1,5 @@
 export const STORAGE_KEY = "orions-reach-save-v1";
-export const REAL_MS_PER_GAME_HOUR = 1000;
+export const REAL_MS_PER_GAME_HOUR = 60 * 60 * 1000;
 export const PRODUCTION_CYCLE_HOURS = 24;
 export const AI_INTERVAL_HOURS = 6;
 export const AUTOSAVE_HOURS = 12;

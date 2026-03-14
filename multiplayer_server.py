@@ -17,6 +17,8 @@ from server.game_logic import (
     apply_command,
     create_new_game,
     create_perspective_mapping,
+    push_message,
+    sanitize_game_settings,
     sanitize_player_count,
     serialize_state_for_player,
     set_player_control,
@@ -30,11 +32,13 @@ HOST_ONLY_COMMANDS = {'toggle_pause', 'set_speed', 'advance_24', 'new_game'}
 
 
 class Room:
-    def __init__(self, room_id, player_count):
+    def __init__(self, room_id, settings, password=''):
         self.room_id = room_id
         self.lock = threading.Lock()
-        self.player_count = sanitize_player_count(player_count)
-        self.state = create_new_game(int(time.time() * 1000), player_count=self.player_count, start_paused=True)
+        self.settings = sanitize_game_settings(settings)
+        self.password = sanitize_password(password)
+        self.player_count = self.settings['playerCount']
+        self.state = create_new_game(int(time.time() * 1000), player_count=self.player_count, start_paused=True, settings=self.settings)
         update_player_stats(self.state)
         self.participants = {}
         self.subscribers = {}
@@ -46,15 +50,32 @@ class Room:
         taken = {participant['playerId'] for participant in self.participants.values() if participant['playerId'] is not None}
         return [player_id for player_id in range(len(self.state['players'])) if player_id not in taken]
 
+    def _occupied_slots_locked(self):
+        return len([participant for participant in self.participants.values() if participant['playerId'] is not None])
+
+    def _maybe_auto_start_locked(self):
+        if self.settings.get('autoStart') != 'full':
+            return
+        if self._occupied_slots_locked() < self.player_count:
+            return
+        if not self.state['running'] or not self.state['paused'] or self.state['clockHours'] > 0:
+            return
+        self.state['paused'] = False
+        push_message(self.state, 'All command slots are filled. Auto-start engaged.')
+
     def describe_locked(self):
         return {
             'roomId': self.room_id,
+            'gameName': self.settings.get('gameName') or self.room_id,
+            'description': self.settings.get('description') or '',
+            'protected': bool(self.password),
             'playerCount': len(self.state['players']),
             'starCount': len(self.state['stars']),
-            'occupiedSlots': len([participant for participant in self.participants.values() if participant['playerId'] is not None]),
+            'occupiedSlots': self._occupied_slots_locked(),
             'openSlots': len(self._free_player_ids()),
             'paused': bool(self.state['paused']),
             'running': bool(self.state['running']),
+            'settings': self.settings,
         }
 
     def describe(self):
@@ -91,9 +112,11 @@ class Room:
         for subscriber_id in dead:
             self.subscribers.pop(subscriber_id, None)
 
-    def join(self, token, name, desired_empire=None):
+    def join(self, token, name, desired_empire=None, password=''):
         with self.lock:
             participant = self.participants.get(token)
+            if participant is None and self.password and password != self.password:
+                raise CommandError('Incorrect room password.')
             if participant is None:
                 free_slots = self._free_player_ids()
                 if desired_empire is not None and desired_empire in free_slots:
@@ -112,6 +135,7 @@ class Room:
             else:
                 participant['name'] = name
             self._apply_assignments_locked()
+            self._maybe_auto_start_locked()
             update_player_stats(self.state)
             self.seq += 1
             self._broadcast_locked()
@@ -153,10 +177,11 @@ class Room:
                 raise CommandError('Only the room host can use that control.')
             if command == 'new_game':
                 seed = int((payload or {}).get('seed') or time.time() * 1000)
-                self.state = create_new_game(seed, player_count=self.player_count, start_paused=True)
+                self.state = create_new_game(seed, player_count=self.player_count, start_paused=True, settings=self.settings)
                 self.accumulator_ms = 0.0
                 self.last_tick = time.monotonic()
                 self._apply_assignments_locked()
+                self._maybe_auto_start_locked()
                 update_player_stats(self.state)
             else:
                 actor_id = participant['playerId']
@@ -190,11 +215,11 @@ class RoomManager:
         self.lock = threading.Lock()
         self.rooms = {}
 
-    def create_room(self, room_id, player_count):
+    def create_room(self, room_id, settings, password=''):
         with self.lock:
             if room_id in self.rooms:
                 raise CommandError('That room code is already in use.')
-            room = Room(room_id, player_count)
+            room = Room(room_id, settings, password=password)
             self.rooms[room_id] = room
             return room
 
@@ -221,6 +246,10 @@ def sanitize_room_id(value):
 def sanitize_name(value):
     value = (value or '').strip()
     return value[:32] or 'Commander'
+
+
+def sanitize_password(value):
+    return (value or '').strip()[:64]
 
 
 def sanitize_empire_choice(value):
@@ -282,8 +311,8 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
         try:
             payload = self.read_json()
             room_id = sanitize_room_id(payload.get('room'))
-            player_count = sanitize_player_count(payload.get('playerCount'))
-            room = MANAGER.create_room(room_id, player_count)
+            settings = sanitize_game_settings(payload.get('settings'), payload.get('playerCount'))
+            room = MANAGER.create_room(room_id, settings, password=sanitize_password(payload.get('password')))
             self.send_json({'ok': True, 'room': room.describe()})
         except CommandError as error:
             self.send_json({'ok': False, 'error': str(error)}, status=HTTPStatus.BAD_REQUEST)
@@ -308,7 +337,7 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
                 raise CommandError('That room does not exist. Ask the host to create it first.')
             name = sanitize_name(payload.get('name'))
             desired_empire = sanitize_empire_choice(payload.get('empire'))
-            snapshot = room.join(token, name, desired_empire)
+            snapshot = room.join(token, name, desired_empire, sanitize_password(payload.get('password')))
             self.send_json({'ok': True, 'snapshot': snapshot})
         except CommandError as error:
             self.send_json({'ok': False, 'error': str(error)}, status=HTTPStatus.BAD_REQUEST)

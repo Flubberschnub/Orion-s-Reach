@@ -86,6 +86,20 @@ function handleFieldInput(event) {
     return;
   }
 
+  if (field === 'live-speed') {
+    if (event.type !== 'change') {
+      return;
+    }
+    const speed = Math.max(1, Math.min(3600, sanitizeWholeNumber(event.target.value) || 1));
+    if (isMultiplayerEnabled()) {
+      sendMultiplayerCommand('set_speed', { speed });
+    } else {
+      app.state.speed = speed;
+      app.state.paused = false;
+    }
+    return;
+  }
+
   if (field === 'route-waypoint-type' || field === 'route-waypoint-amount') {
     const carrierId = Number(event.target.dataset.id);
     const waypointIndex = Number(event.target.dataset.index);

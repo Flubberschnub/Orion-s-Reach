@@ -11,6 +11,8 @@ export const app = {
     host: false,
     playerCount: 0,
     starCount: 0,
+    gameName: null,
+    settings: null,
     stream: null,
     seq: 0
   },

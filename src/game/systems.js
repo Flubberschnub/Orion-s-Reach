@@ -552,12 +552,17 @@ export function shipsProducedPerTick(player, stats) {
   return shipsProducedPerCycle(player, stats) / PRODUCTION_CYCLE_HOURS;
 }
 
-export function researchProducedPerCycle(player, stats) {
-  return stats.science * (2 + player.tech.experimentation);
+export function researchProducedPerCycle(playerOrState, statsOrPlayer, maybeStats) {
+  const state = maybeStats ? playerOrState : null;
+  const player = maybeStats ? statsOrPlayer : playerOrState;
+  const stats = maybeStats ? maybeStats : statsOrPlayer;
+  const experimentationEnabled = !state || !state.config || !state.config.settings || state.config.settings.experimentationEnabled !== false;
+  const experimentationBonus = experimentationEnabled ? player.tech.experimentation : 0;
+  return stats.science * (2 + experimentationBonus);
 }
 
-export function researchProducedPerTick(player, stats) {
-  return researchProducedPerCycle(player, stats) / PRODUCTION_CYCLE_HOURS;
+export function researchProducedPerTick(playerOrState, statsOrPlayer, maybeStats) {
+  return researchProducedPerCycle(playerOrState, statsOrPlayer, maybeStats) / PRODUCTION_CYCLE_HOURS;
 }
 
 function runAiTurn(state) {
