@@ -1,7 +1,10 @@
 import colorsys
 import copy
+import json
 import math
+import re
 import time
+from pathlib import Path
 
 REAL_MS_PER_GAME_HOUR = 60 * 60 * 1000
 PRODUCTION_CYCLE_HOURS = 24
@@ -109,16 +112,24 @@ RESEARCH_COST_MULTIPLIERS = {
     'expensive': 1.35,
 }
 
-CYCLE_BULLETIN_LINES = [
-    'Cycle desk: analysts confirm that pointing at the starmap still counts as strategy.',
-    'Market watch: warp gate contractors insist this cycle is absolutely normal.',
-    'Public service update: admirals are reminded not to park carriers inside diplomatic incidents.',
-    'Cycle gossip: several empires deny rumours that their science budget is just vibes.',
-    'Dispatch: a neutral world has once again reported being "strategically adjacent to everything."',
-    'Comms satire hour: every empire claims to be winning the fog of war.',
-    'Economic review: accountants celebrate another profitable day in orbital paperwork.',
-    'Culture beat: citizens rate the current galactic tension as "spicy but manageable."',
-]
+def load_bulletin_text():
+    shared_path = Path(__file__).resolve().parents[1] / 'shared' / 'bulletin-content.js'
+    source = shared_path.read_text(encoding='utf-8')
+    match = re.search(r'String\.raw`(.*?)`', source, re.S)
+    if not match:
+        raise RuntimeError('Unable to load bulletin content from shared/bulletin-content.js')
+    return json.loads(match.group(1))
+
+
+BULLETIN_TEXT = load_bulletin_text()
+
+
+def format_bulletin_template(template_key, **values):
+    template = BULLETIN_TEXT.get('templates', {}).get(template_key, '')
+    for key, value in values.items():
+        template = template.replace('{' + key + '}', str(value))
+    return template
+
 
 class CommandError(Exception):
     pass
@@ -249,7 +260,10 @@ def push_bulletin(state, text, author_id=None, category='news'):
 
 def cycle_bulletin_text(state):
     cycle_index = max(0, state['clockHours'] // PRODUCTION_CYCLE_HOURS)
-    return CYCLE_BULLETIN_LINES[(cycle_index + int(state.get('seed', 0))) % len(CYCLE_BULLETIN_LINES)]
+    lines = BULLETIN_TEXT.get('cycleLines', [])
+    if not lines:
+        return ''
+    return lines[(cycle_index + abs(int(state.get('seed', 0)))) % len(lines)]
 
 
 def make_mail_message(state, author_id, text):
@@ -1132,7 +1146,7 @@ def create_new_game(seed=None, player_count=DEFAULT_PLAYER_COUNT, start_paused=F
     state['wormholes'] = create_wormholes(rng, state['stars'], player_count, settings)
     state['carriers'] = create_starting_carriers(state)
     push_message(state, 'Command uplink active. Expand quickly, upgrade with intent, and keep your carriers moving.')
-    push_bulletin(state, 'Galactic bulletin channel is now live. Behave with only moderate drama.', None, 'news')
+    push_bulletin(state, BULLETIN_TEXT['initialBulletin'], None, 'news')
     return state
 
 
@@ -1219,13 +1233,13 @@ def set_symmetric_relation(state, first_id, second_id, relation):
         war_hour = state['clockHours'] + settings['allianceBreakDelayHours']
         first_player['hostilityUntil'][second_id] = war_hour
         second_player['hostilityUntil'][first_id] = war_hour
-        text = first_player['name'] + ' and ' + second_player['name'] + ' declared war. Hostilities begin in ' + str(settings['allianceBreakDelayHours']) + 'h.'
+        text = format_bulletin_template('warDeclaredDelayed', firstPlayer=first_player['name'], secondPlayer=second_player['name'], hours=settings['allianceBreakDelayHours'])
         push_message(state, text)
         push_bulletin(state, text, None, 'news')
     else:
         first_player.setdefault('hostilityUntil', {}).pop(second_id, None)
         second_player.setdefault('hostilityUntil', {}).pop(first_id, None)
-        text = first_player['name'] + ' and ' + second_player['name'] + ' are now in ' + relation + '.'
+        text = format_bulletin_template('warDeclaredImmediate', firstPlayer=first_player['name'], secondPlayer=second_player['name']) if relation == 'war' else first_player['name'] + ' and ' + second_player['name'] + ' are now in ' + relation + '.'
         push_message(state, text)
         if relation == 'war':
             push_bulletin(state, text, None, 'news')
@@ -1938,7 +1952,9 @@ def resolve_banking_cycle(state):
         economy = sum(star['economy'] for star in stars)
         player['credits'] += economy * (6 + player['tech']['banking'] * 2)
     push_message(state, 'Economic cycle resolved across the galaxy.')
-    push_bulletin(state, cycle_bulletin_text(state), None, 'news')
+    bulletin = cycle_bulletin_text(state)
+    if bulletin:
+        push_bulletin(state, bulletin, None, 'news')
 
 
 def grant_research(state, player, amount):
@@ -2078,18 +2094,18 @@ def evaluate_victory(state):
         was_defeated = bool(player.get('defeated'))
         player['defeated'] = len(owned_stars_for(state, player['id'])) == 0
         if player['defeated'] and not was_defeated:
-            push_bulletin(state, player['name'] + ' has been removed from the galactic board.', None, 'news')
+            push_bulletin(state, format_bulletin_template('playerDefeated', player=player['name']), None, 'news')
         if not player['defeated']:
             alive.append(player['id'])
     if len(alive) <= 1:
         state['paused'] = True
         state['running'] = False
         if alive:
-            text = get_player(state, alive[0])['name'] + " now controls Orion's Reach."
+            text = format_bulletin_template('winnerControlsReach', player=get_player(state, alive[0])['name'])
             push_message(state, text)
             push_bulletin(state, text, None, 'news')
         else:
-            text = 'All empires have fallen.'
+            text = format_bulletin_template('allEmpiresFallen')
             push_message(state, text)
             push_bulletin(state, text, None, 'news')
 

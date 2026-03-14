@@ -44,17 +44,7 @@ import {
   randomFromState,
   titleCase
 } from "../core/utils.js";
-
-const CYCLE_BULLETIN_LINES = [
-  "Cycle desk: analysts confirm that pointing at the starmap still counts as strategy.",
-  "Market watch: warp gate contractors insist this cycle is absolutely normal.",
-  "Public service update: admirals are reminded not to park carriers inside diplomatic incidents.",
-  "Cycle gossip: several empires deny rumours that their science budget is just vibes.",
-  "Dispatch: a neutral world has once again reported being strategically adjacent to everything.",
-  "Comms satire hour: every empire claims to be winning the fog of war.",
-  "Economic review: accountants celebrate another profitable day in orbital paperwork.",
-  "Culture beat: citizens rate the current galactic tension as spicy but manageable."
-];
+import { formatBulletinTemplate, getCycleBulletinLine } from "../../shared/bulletin-content.js";
 
 export function advanceGameHour(state) {
   state.clockHours += 1;
@@ -88,7 +78,7 @@ export function evaluateVictory(state) {
     const wasDefeated = !!player.defeated;
     player.defeated = ownedStarsFor(state, player.id).length === 0;
     if (player.defeated && !wasDefeated) {
-      pushBulletin(state, player.name + " has been removed from the galactic board.", null, "news");
+      pushBulletin(state, formatBulletinTemplate("playerDefeated", { player: player.name }), null, "news");
     }
     if (!player.defeated) {
       alive.push(player.id);
@@ -98,14 +88,14 @@ export function evaluateVictory(state) {
     state.paused = true;
     state.running = false;
     if (alive.length) {
-      const summary = getPlayer(state, alive[0]).name + " now controls Orion's Reach.";
+      const summary = formatBulletinTemplate("winnerControlsReach", { player: getPlayer(state, alive[0]).name });
       state.messages.unshift(makeMessage(state.clockHours, summary));
       pushBulletin(state, summary, null, "news");
       if (getPlayer(state, alive[0]).isHuman) {
         showToast("Victory achieved.");
       }
     } else {
-      const summary = "All empires have fallen.";
+      const summary = formatBulletinTemplate("allEmpiresFallen");
       state.messages.unshift(makeMessage(state.clockHours, summary));
       pushBulletin(state, summary, null, "news");
     }
@@ -515,12 +505,14 @@ function resolveBankingCycle(state) {
     player.credits += economy * (6 + player.tech.banking * 2);
   }
   state.messages.unshift(makeMessage(state.clockHours, "Economic cycle resolved across the galaxy."));
-  pushBulletin(state, cycleBulletinText(state), null, "news");
+  const bulletin = cycleBulletinText(state);
+  if (bulletin) {
+    pushBulletin(state, bulletin, null, "news");
+  }
 }
 
 function cycleBulletinText(state) {
-  const cycleIndex = Math.max(0, Math.floor(state.clockHours / PRODUCTION_CYCLE_HOURS));
-  return CYCLE_BULLETIN_LINES[(cycleIndex + Math.abs(Math.floor(state.seed || 0))) % CYCLE_BULLETIN_LINES.length];
+  return getCycleBulletinLine(state.clockHours, PRODUCTION_CYCLE_HOURS, state.seed);
 }
 
 function resolveResearchTick(state) {

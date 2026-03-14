@@ -9,6 +9,7 @@ import {
   TECHS
 } from "../core/config.js";
 import { getStateSettings, isTechEnabled as isTechEnabledForState } from "../core/game-settings.js";
+import { BULLETIN_TEXT } from "../../shared/bulletin-content.js";
 import {
   clamp,
   distanceBetweenStars,
@@ -85,7 +86,7 @@ export function createNewGame(seed) {
   state.wormholes = createWormholes(rng, state.stars);
   state.carriers = createStartingCarriers(state);
   state.messages.push({ hour: 0, text: "Command uplink active. Expand quickly, upgrade with intent, and keep your carriers moving." });
-  state.bulletins.push({ id: state.nextBulletinId++, hour: 0, text: "Galactic bulletin channel is now live. Behave with only moderate drama.", authorId: null, category: "news" });
+  state.bulletins.push({ id: state.nextBulletinId++, hour: 0, text: BULLETIN_TEXT.initialBulletin, authorId: null, category: "news" });
   state.selection = { type: "star", id: state.players[HUMAN_PLAYER_ID].homeStarId };
   recomputeCaches(state);
   return state;

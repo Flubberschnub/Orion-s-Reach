@@ -2,6 +2,7 @@ import { app } from "../core/app-context.js";
 import { HUMAN_PLAYER_ID, RELATIONS } from "../core/config.js";
 import { makeMessage, showToast } from "../core/feedback.js";
 import { getStateSettings } from "../core/game-settings.js";
+import { formatBulletinTemplate } from "../../shared/bulletin-content.js";
 import {
   canTradeWithPlayer,
   canTravelDirect,
@@ -662,11 +663,17 @@ export function setSymmetricRelation(state, firstId, secondId, relation) {
     const warHour = state.clockHours + settings.allianceBreakDelayHours;
     firstPlayer.hostilityUntil[secondId] = warHour;
     secondPlayer.hostilityUntil[firstId] = warHour;
-    summary = firstPlayer.name + " and " + secondPlayer.name + " declared war. Hostilities begin in " + settings.allianceBreakDelayHours + "h.";
+    summary = formatBulletinTemplate("warDeclaredDelayed", {
+      firstPlayer: firstPlayer.name,
+      secondPlayer: secondPlayer.name,
+      hours: settings.allianceBreakDelayHours
+    });
   } else {
     delete firstPlayer.hostilityUntil[secondId];
     delete secondPlayer.hostilityUntil[firstId];
-    summary = firstPlayer.name + " and " + secondPlayer.name + " are now in " + RELATIONS[relation].name.toLowerCase() + ".";
+    summary = relation === "war"
+      ? formatBulletinTemplate("warDeclaredImmediate", { firstPlayer: firstPlayer.name, secondPlayer: secondPlayer.name })
+      : firstPlayer.name + " and " + secondPlayer.name + " are now in " + RELATIONS[relation].name.toLowerCase() + ".";
   }
   adjustTrust(state, firstId, secondId, relation === "alliance" ? 0.1 : relation === "war" ? -0.1 : 0.04);
   state.messages.unshift(makeMessage(state.clockHours, summary));
