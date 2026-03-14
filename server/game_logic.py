@@ -1,244 +1,80 @@
-import colorsys
 import copy
-import json
 import math
-import re
-import time
-from pathlib import Path
 
-REAL_MS_PER_GAME_HOUR = 60 * 60 * 1000
-PRODUCTION_CYCLE_HOURS = 24
-AI_INTERVAL_HOURS = 6
-MAX_MESSAGES = 160
-MAX_BULLETINS = 180
-MAX_MAIL_THREADS = 120
-MAX_THREAD_MESSAGES = 80
-MAX_BULLETIN_POST_LENGTH = 280
-MAX_MAIL_SUBJECT_LENGTH = 72
-MAX_MAIL_BODY_LENGTH = 600
-MIN_TICKS_PER_HOUR = 1
-MAX_TICKS_PER_HOUR = 3600
-
-TECH_IDS = [
-    'weapons',
-    'propulsion',
-    'scanning',
-    'terraforming',
-    'experimentation',
-    'banking',
-    'manufacturing',
-]
-
-EMPIRES = [
-    {'name': 'Aurora Combine', 'color': '#7cd9ff', 'accent': '#c4f4ff', 'temperament': 0.34},
-    {'name': 'Crimson Dominion', 'color': '#ff7f8a', 'accent': '#ffd3d9', 'temperament': 0.72},
-    {'name': 'Viridian League', 'color': '#8fe7aa', 'accent': '#dafbe2', 'temperament': 0.44},
-    {'name': 'Amber Syndicate', 'color': '#ffc878', 'accent': '#ffe6be', 'temperament': 0.58},
-]
-
-STAR_NAMES = [
-    'Aegir', 'Alecto', 'Astraeus', 'Brizo', 'Callirrhoe', 'Carina', 'Chione', 'Cetus',
-    'Delphin', 'Dione', 'Electra', 'Erebus', 'Euanthe', 'Galatea', 'Halcyon', 'Helios',
-    'Hyperion', 'Ianthe', 'Iris', 'Janus', 'Kairos', 'Leucothea', 'Lynx', 'Merope',
-    'Nereid', 'Notus', 'Nyx', 'Ocyrhoe', 'Orpheus', 'Pallas', 'Pelagia', 'Pharos',
-    'Rhea', 'Selene', 'Sirona', 'Talassa', 'Theia', 'Thule', 'Titan', 'Umbriel',
-    'Vela', 'Xanthe', 'Zephyrus',
-]
-
-WAYPOINT_ORDER_TYPES = {
-    'none',
-    'drop_all',
-    'collect_all',
-    'drop_amount',
-    'collect_amount',
-    'garrison',
-}
-
-DEFAULT_PLAYER_COUNT = 4
-MIN_PLAYER_COUNT = 2
-MAX_PLAYER_COUNT = 24
-STARS_PER_PLAYER = 9
-MIN_STAR_COUNT = 36
-
-EMPIRE_NAME_ADJECTIVES = [
-    'Aurora', 'Crimson', 'Viridian', 'Amber', 'Azure', 'Obsidian', 'Radiant', 'Ivory',
-    'Cinder', 'Celestial', 'Sable', 'Solar', 'Luminous', 'Iron', 'Verdant', 'Storm',
-]
-
-EMPIRE_NAME_NOUNS = [
-    'Combine', 'Dominion', 'League', 'Syndicate', 'Republic', 'Collective', 'Consortium', 'Dynasty',
-    'Enclave', 'Pact', 'Assembly', 'Vanguard', 'Concord', 'Mandate', 'Helix', 'Frontier',
-]
-
-DISTANCE_SETTING_MULTIPLIERS = {
-    'tight': 0.84,
-    'medium': 1.0,
-    'wide': 1.18,
-}
-
-RESOURCE_RICHNESS_OFFSETS = {
-    'sparse': -3,
-    'standard': 0,
-    'abundant': 3,
-}
-
-RANDOM_GATE_CHANCES = {
-    'none': 0.0,
-    'sparse': 0.06,
-    'standard': 0.12,
-}
-
-WORMHOLE_DENSITY_MULTIPLIERS = {
-    'none': 0.0,
-    'standard': 0.35,
-    'dense': 0.9,
-}
-
-TRADE_COST_MODES = {
-    'scaled_25',
-    'flat_20',
-    'free',
-}
-
-DEVELOPMENT_COST_MULTIPLIERS = {
-    'cheap': 0.8,
-    'standard': 1.0,
-    'expensive': 1.25,
-}
-
-RESEARCH_COST_MULTIPLIERS = {
-    'cheap': 0.75,
-    'standard': 1.0,
-    'expensive': 1.35,
-}
-
-def load_bulletin_text():
-    shared_path = Path(__file__).resolve().parents[1] / 'shared' / 'bulletin-content.js'
-    source = shared_path.read_text(encoding='utf-8')
-    match = re.search(r'String\.raw`(.*?)`', source, re.S)
-    if not match:
-        raise RuntimeError('Unable to load bulletin content from shared/bulletin-content.js')
-    return json.loads(match.group(1))
-
-
-BULLETIN_TEXT = load_bulletin_text()
-
-
-def format_bulletin_template(template_key, **values):
-    template = BULLETIN_TEXT.get('templates', {}).get(template_key, '')
-    for key, value in values.items():
-        template = template.replace('{' + key + '}', str(value))
-    return template
-
-
-class CommandError(Exception):
-    pass
-
-
-def clamp(value, minimum, maximum):
-    return max(minimum, min(maximum, value))
-
-
-def sanitize_text(value, maximum_length, default=''):
-    value = (value or '').strip()
-    return value[:maximum_length] if value else default
-
-
-def sanitize_choice(value, valid_values, default):
-    return value if value in valid_values else default
-
-
-def sanitize_bool(value, default=False):
-    if isinstance(value, bool):
-        return value
-    if value in {1, '1', 'true', 'True', 'yes', 'on'}:
-        return True
-    if value in {0, '0', 'false', 'False', 'no', 'off'}:
-        return False
-    return default
-
-
-def sanitize_whole_number(value):
-    try:
-        parsed = int(math.floor(float(value)))
-    except (TypeError, ValueError):
-        return 0
-    return max(0, parsed)
-
-
-def sanitize_ticks_per_hour(value, default=1):
-    requested = sanitize_whole_number(value) or default
-    return int(clamp(requested, MIN_TICKS_PER_HOUR, MAX_TICKS_PER_HOUR))
-
-
-def sanitize_research_progress(value):
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return 0
-    return max(0, parsed)
-
-
-def title_case(text):
-    return text[:1].upper() + text[1:] if text else ''
-
-
-def distance_between_stars(a, b):
-    return math.sqrt(
-        (a['x'] - b['x']) * (a['x'] - b['x']) +
-        (a['y'] - b['y']) * (a['y'] - b['y']) +
-        (a['z'] - b['z']) * (a['z'] - b['z'])
-    )
-
-
-def distance_to_point(a, point):
-    return math.sqrt(
-        (a['x'] - point['x']) * (a['x'] - point['x']) +
-        (a['y'] - point['y']) * (a['y'] - point['y']) +
-        (a['z'] - point['z']) * (a['z'] - point['z'])
-    )
-
-
-def lerp(a, b, ratio):
-    return a + (b - a) * ratio
-
-
-def seeded_random(seed):
-    value = int(seed) % 2147483647
-    if value <= 0:
-        value += 2147483646
-
-    def rng():
-        nonlocal value
-        value = value * 16807 % 2147483647
-        return (value - 1) / 2147483646
-
-    return rng
-
-
-def random_from_state(state):
-    value = math.sin(state['clockHours'] * 12.9898 + state['seed'] * 0.0001) * 43758.5453
-    return value - math.floor(value)
-
-
-def sanitize_natural_resources(value, seed, star):
-    try:
-        parsed = float(value)
-        if math.isfinite(parsed) and parsed >= 0:
-            return int(math.floor(parsed))
-    except (TypeError, ValueError):
-        pass
-    hash_value = abs(math.sin((seed or 1) * 0.001 + star['id'] * 12.9898 + star['x'] * 0.01 + star['z'] * 0.01)) * 43758.5453
-    return 5 + int(math.floor((hash_value - math.floor(hash_value)) * 21))
-
-
-def make_message(hour, text):
-    return {'hour': hour, 'text': text}
-
-
-def push_message(state, text):
-    state['messages'].insert(0, make_message(state['clockHours'], text))
-    del state['messages'][MAX_MESSAGES:]
+from .common import (
+    clamp,
+    distance_between_stars,
+    distance_to_point,
+    lerp,
+    make_message,
+    push_message,
+    random_from_state,
+    sanitize_bool,
+    sanitize_choice,
+    sanitize_natural_resources,
+    sanitize_research_progress,
+    sanitize_text,
+    sanitize_ticks_per_hour,
+    sanitize_whole_number,
+    title_case,
+)
+from .config import (
+    AI_INTERVAL_HOURS,
+    DEFAULT_PLAYER_COUNT,
+    DEVELOPMENT_COST_MULTIPLIERS,
+    DISTANCE_SETTING_MULTIPLIERS,
+    EMPIRES,
+    MAX_BULLETINS,
+    MAX_BULLETIN_POST_LENGTH,
+    MAX_MAIL_BODY_LENGTH,
+    MAX_MAIL_SUBJECT_LENGTH,
+    MAX_MAIL_THREADS,
+    MAX_MESSAGES,
+    MAX_PLAYER_COUNT,
+    MAX_THREAD_MESSAGES,
+    MIN_PLAYER_COUNT,
+    PRODUCTION_CYCLE_HOURS,
+    RANDOM_GATE_CHANCES,
+    REAL_MS_PER_GAME_HOUR,
+    RESEARCH_COST_MULTIPLIERS,
+    RESOURCE_RICHNESS_OFFSETS,
+    STARS_PER_PLAYER,
+    STAR_NAMES,
+    TECH_IDS,
+    TRADE_COST_MODES,
+    WAYPOINT_ORDER_TYPES,
+    WORMHOLE_DENSITY_MULTIPLIERS,
+)
+from .content import BULLETIN_TEXT, format_bulletin_template
+from .errors import CommandError
+from .settings import (
+    default_game_settings,
+    default_research_focus_for_settings,
+    enabled_tech_ids_for_settings,
+    estimate_star_count,
+    galaxy_scale_for_players,
+    generate_natural_resources,
+    is_tech_enabled_in_settings,
+    sanitize_game_settings,
+    sanitize_player_count,
+    settings_for_state,
+)
+from .worldgen import (
+    assign_homeworlds,
+    create_new_game,
+    create_player_record,
+    create_star_record,
+    create_starting_carriers,
+    create_wormholes,
+    empire_template_for_index,
+    find_closest_unclaimed_star,
+    generate_empire_name,
+    generate_stars,
+    homeworld_anchor,
+    initialize_relations,
+    seed_neutral_stars,
+    too_close,
+)
 
 
 def make_bulletin(state, text, author_id=None, category='news'):
@@ -747,407 +583,6 @@ def is_hostile(state, first_id, second_id):
 
 def can_upgrade_star(player, star, field):
     return star['ownerId'] == player['id']
-
-
-def create_starting_carriers(state):
-    settings = settings_for_state(state)
-    starting_ships = settings['startingCarrierShips']
-    carriers = []
-    if starting_ships <= 0:
-        return carriers
-    for index, player in enumerate(state['players']):
-        carriers.append({'id': state['nextCarrierId'], 'name': player['name'].split(' ')[0] + ' I', 'ownerId': index, 'ships': starting_ships, 'dockedStarId': player['homeStarId'], 'transit': None, 'route': [], 'launchQueued': False, 'resumeRouteAfterCombat': False})
-        state['nextCarrierId'] += 1
-        home_star = get_star(state, player['homeStarId'])
-        home_star['ships'] = max(0, home_star['ships'] - starting_ships)
-    return carriers
-
-
-def initialize_relations(state):
-    for first in range(len(state['players'])):
-        for second in range(len(state['players'])):
-            if first == second:
-                continue
-            state['players'][first]['relations'][second] = 'neutral'
-            state['players'][first]['trust'][second] = 0.35 + abs(math.sin((first + 1) * (second + 2))) * 0.2
-
-
-def too_close(stars, x, y, z, min_distance):
-    for star in stars:
-        distance = math.sqrt((star['x'] - x) ** 2 + (star['y'] - y) ** 2 + (star['z'] - z) ** 2)
-        if distance < min_distance:
-            return True
-    return False
-
-
-def generate_natural_resources(rng, settings=None):
-    richness = sanitize_choice((settings or {}).get('resourceRichness'), RESOURCE_RICHNESS_OFFSETS.keys(), 'standard')
-    base = 5 + int(math.floor(rng() * 21))
-    return int(clamp(base + RESOURCE_RICHNESS_OFFSETS[richness], 1, 30))
-
-
-def sanitize_player_count(value):
-    parsed = sanitize_whole_number(value)
-    if parsed <= 0:
-        parsed = DEFAULT_PLAYER_COUNT
-    return int(clamp(parsed, MIN_PLAYER_COUNT, MAX_PLAYER_COUNT))
-
-
-def default_game_settings(player_count=DEFAULT_PLAYER_COUNT):
-    sanitized_player_count = sanitize_player_count(player_count)
-    starting_tech = {tech_id: 1 for tech_id in TECH_IDS}
-    research_costs = {tech_id: 'standard' for tech_id in TECH_IDS}
-    return {
-        'gameName': '',
-        'description': '',
-        'playerCount': sanitized_player_count,
-        'autoStart': 'manual',
-        'startingSpeed': 1,
-        'starsPerPlayer': STARS_PER_PLAYER,
-        'startingDistance': 'medium',
-        'resourceRichness': 'standard',
-        'gateBuild': 'standard',
-        'randomGates': 'none',
-        'wormholes': 'standard',
-        'darkGalaxy': 'dark_start',
-        'formalAlliances': True,
-        'allianceBreakDelayHours': 24,
-        'tradeScanning': False,
-        'tradeCost': 'scaled_25',
-        'startingCash': 80,
-        'startingHomeworldShips': 24,
-        'startingCarrierShips': 8,
-        'startingEconomy': 2,
-        'startingIndustry': 3,
-        'startingScience': 2,
-        'developmentCosts': {
-            'economy': 'standard',
-            'industry': 'standard',
-            'science': 'standard',
-        },
-        'carrierCost': 25,
-        'experimentationEnabled': True,
-        'terraformingEnabled': True,
-        'startingTech': starting_tech,
-        'researchCosts': research_costs,
-    }
-
-
-def is_tech_enabled_in_settings(settings, tech_id):
-    if tech_id == 'terraforming':
-        return bool(settings.get('terraformingEnabled', True))
-    if tech_id == 'experimentation':
-        return bool(settings.get('experimentationEnabled', True))
-    return True
-
-
-def enabled_tech_ids_for_settings(settings):
-    enabled = [tech_id for tech_id in TECH_IDS if is_tech_enabled_in_settings(settings, tech_id)]
-    return enabled or ['weapons']
-
-
-def default_research_focus_for_settings(settings):
-    return enabled_tech_ids_for_settings(settings)[0]
-
-
-def sanitize_game_settings(payload=None, player_count=None):
-    raw = payload if isinstance(payload, dict) else {}
-    inferred_player_count = sanitize_player_count(raw.get('playerCount', player_count))
-    settings = default_game_settings(inferred_player_count)
-    settings['gameName'] = sanitize_text(raw.get('gameName'), 48, '')
-    settings['description'] = sanitize_text(raw.get('description'), 480, '')
-    settings['playerCount'] = inferred_player_count
-    settings['autoStart'] = sanitize_choice(raw.get('autoStart'), {'manual', 'full'}, settings['autoStart'])
-    settings['startingSpeed'] = sanitize_ticks_per_hour(raw.get('startingSpeed'), settings['startingSpeed'])
-    settings['starsPerPlayer'] = int(clamp(sanitize_whole_number(raw.get('starsPerPlayer')) or settings['starsPerPlayer'], 6, 24))
-    settings['startingDistance'] = sanitize_choice(raw.get('startingDistance'), DISTANCE_SETTING_MULTIPLIERS.keys(), settings['startingDistance'])
-    settings['resourceRichness'] = sanitize_choice(raw.get('resourceRichness'), RESOURCE_RICHNESS_OFFSETS.keys(), settings['resourceRichness'])
-    settings['gateBuild'] = sanitize_choice(raw.get('gateBuild'), {'disabled', 'standard', 'cheap'}, settings['gateBuild'])
-    settings['randomGates'] = sanitize_choice(raw.get('randomGates'), RANDOM_GATE_CHANCES.keys(), settings['randomGates'])
-    settings['wormholes'] = sanitize_choice(raw.get('wormholes'), WORMHOLE_DENSITY_MULTIPLIERS.keys(), settings['wormholes'])
-    settings['darkGalaxy'] = sanitize_choice(raw.get('darkGalaxy'), {'disabled', 'dark_start', 'dark_galaxy'}, settings['darkGalaxy'])
-    settings['formalAlliances'] = sanitize_bool(raw.get('formalAlliances'), settings['formalAlliances'])
-    settings['allianceBreakDelayHours'] = int(clamp(sanitize_whole_number(raw.get('allianceBreakDelayHours')) or settings['allianceBreakDelayHours'], 0, 72))
-    settings['tradeScanning'] = sanitize_bool(raw.get('tradeScanning'), settings['tradeScanning'])
-    settings['tradeCost'] = sanitize_choice(raw.get('tradeCost'), TRADE_COST_MODES, settings['tradeCost'])
-    settings['startingCash'] = int(clamp(sanitize_whole_number(raw.get('startingCash')) or settings['startingCash'], 0, 5000))
-    settings['startingHomeworldShips'] = int(clamp(sanitize_whole_number(raw.get('startingHomeworldShips')) or settings['startingHomeworldShips'], 8, 128))
-    settings['startingCarrierShips'] = int(clamp(sanitize_whole_number(raw.get('startingCarrierShips')) or settings['startingCarrierShips'], 0, 32))
-    settings['startingEconomy'] = int(clamp(sanitize_whole_number(raw.get('startingEconomy')) or settings['startingEconomy'], 0, 12))
-    settings['startingIndustry'] = int(clamp(sanitize_whole_number(raw.get('startingIndustry')) or settings['startingIndustry'], 0, 12))
-    settings['startingScience'] = int(clamp(sanitize_whole_number(raw.get('startingScience')) or settings['startingScience'], 0, 12))
-    settings['carrierCost'] = int(clamp(sanitize_whole_number(raw.get('carrierCost')) or settings['carrierCost'], 5, 250))
-    settings['experimentationEnabled'] = sanitize_bool(raw.get('experimentationEnabled'), settings['experimentationEnabled'])
-    settings['terraformingEnabled'] = sanitize_bool(raw.get('terraformingEnabled'), settings['terraformingEnabled'])
-
-    raw_development_costs = raw.get('developmentCosts') if isinstance(raw.get('developmentCosts'), dict) else {}
-    for field in ('economy', 'industry', 'science'):
-        settings['developmentCosts'][field] = sanitize_choice(raw_development_costs.get(field), DEVELOPMENT_COST_MULTIPLIERS.keys(), settings['developmentCosts'][field])
-
-    raw_starting_tech = raw.get('startingTech') if isinstance(raw.get('startingTech'), dict) else {}
-    raw_research_costs = raw.get('researchCosts') if isinstance(raw.get('researchCosts'), dict) else {}
-    for tech_id in TECH_IDS:
-        settings['startingTech'][tech_id] = int(clamp(sanitize_whole_number(raw_starting_tech.get(tech_id, settings['startingTech'][tech_id])), 0, 10))
-        settings['researchCosts'][tech_id] = sanitize_choice(raw_research_costs.get(tech_id), RESEARCH_COST_MULTIPLIERS.keys(), settings['researchCosts'][tech_id])
-        if not is_tech_enabled_in_settings(settings, tech_id):
-            settings['startingTech'][tech_id] = 0
-
-    return settings
-
-
-def settings_for_state(state):
-    return sanitize_game_settings((state.get('config') or {}).get('settings'), len(state.get('players') or []) or DEFAULT_PLAYER_COUNT)
-
-
-def estimate_star_count(player_count, stars_per_player=STARS_PER_PLAYER):
-    return max(sanitize_player_count(player_count), sanitize_player_count(player_count) * int(clamp(sanitize_whole_number(stars_per_player) or STARS_PER_PLAYER, 1, 32)))
-
-
-def galaxy_scale_for_players(player_count, total_stars=None):
-    player_scale = max(1.0, math.sqrt(sanitize_player_count(player_count) / DEFAULT_PLAYER_COUNT))
-    if total_stars is None:
-        return player_scale
-    expected = max(1, estimate_star_count(player_count, STARS_PER_PLAYER))
-    density_scale = max(1.0, math.sqrt(max(1, sanitize_whole_number(total_stars)) / expected))
-    return player_scale * density_scale
-
-
-def hsl_to_hex(hue, saturation, lightness):
-    red, green, blue = colorsys.hls_to_rgb((hue % 360) / 360.0, lightness, saturation)
-    return '#%02x%02x%02x' % (int(red * 255), int(green * 255), int(blue * 255))
-
-
-def generate_empire_name(index):
-    if index < len(EMPIRES):
-        return EMPIRES[index]['name']
-    combinations = len(EMPIRE_NAME_ADJECTIVES) * len(EMPIRE_NAME_NOUNS)
-    adjective = EMPIRE_NAME_ADJECTIVES[index % len(EMPIRE_NAME_ADJECTIVES)]
-    noun = EMPIRE_NAME_NOUNS[(index // len(EMPIRE_NAME_ADJECTIVES)) % len(EMPIRE_NAME_NOUNS)]
-    cycle = index // combinations
-    return adjective + ' ' + noun + ('' if cycle == 0 else ' ' + str(cycle + 1))
-
-
-def empire_template_for_index(index):
-    if index < len(EMPIRES):
-        return dict(EMPIRES[index])
-    hue = (index * 137.508) % 360
-    return {
-        'name': generate_empire_name(index),
-        'color': hsl_to_hex(hue, 0.76, 0.66),
-        'accent': hsl_to_hex(hue, 0.88, 0.84),
-        'temperament': 0.28 + ((index * 37) % 44) / 100.0,
-    }
-
-
-def create_player_record(index, settings):
-    empire = empire_template_for_index(index)
-    tech = {
-        tech_id: settings['startingTech'][tech_id] if is_tech_enabled_in_settings(settings, tech_id) else 0
-        for tech_id in TECH_IDS
-    }
-    return {
-        'id': index,
-        'name': empire['name'],
-        'color': empire['color'],
-        'accent': empire['accent'],
-        'temperament': empire['temperament'],
-        'isHuman': False,
-        'credits': settings['startingCash'],
-        'tech': tech,
-        'researchFocus': default_research_focus_for_settings(settings),
-        'queuedResearchFocus': None,
-        'researchProgress': 0,
-        'defeated': False,
-        'trust': {},
-        'relations': {},
-        'hostilityUntil': {},
-        'scanSharing': {},
-        'stats': None,
-        'homeStarId': None,
-    }
-
-
-def create_star_record(index, x, y, z, rng, settings=None):
-    return {
-        'id': index,
-        'name': STAR_NAMES[index % len(STAR_NAMES)] + (f" {index - len(STAR_NAMES) + 2}" if index >= len(STAR_NAMES) else ''),
-        'x': x,
-        'y': y,
-        'z': z,
-        'ownerId': None,
-        'ships': 0,
-        'shipProgress': 0,
-        'economy': 0,
-        'industry': 0,
-        'science': 0,
-        'gate': False,
-        'homeworld': False,
-        'invaderOwnerId': None,
-        'invaderShips': 0,
-        'naturalResources': generate_natural_resources(rng, settings),
-    }
-
-
-def homeworld_anchor(index, player_count, scale, settings):
-    angle = -math.pi / 2 + (math.tau * index / player_count)
-    radial_variation = 1 + ((index % 3) - 1) * 0.06
-    distance_multiplier = DISTANCE_SETTING_MULTIPLIERS[settings['startingDistance']]
-    return {
-        'x': math.cos(angle) * 470 * scale * radial_variation * distance_multiplier,
-        'z': math.sin(angle) * 320 * scale * radial_variation * distance_multiplier,
-    }
-
-
-def generate_stars(rng, player_count, total_stars=None, settings=None):
-    settings = sanitize_game_settings(settings, player_count)
-    player_count = settings['playerCount']
-    target_stars = max(player_count, sanitize_whole_number(total_stars) or estimate_star_count(player_count, settings['starsPerPlayer']))
-    scale = galaxy_scale_for_players(player_count, target_stars)
-    width = 1300 * scale
-    height = 180 + (scale - 1) * 70
-    depth = 1000 * scale
-    min_distance = max(88, 120 * math.sqrt(STARS_PER_PLAYER / max(1, settings['starsPerPlayer'])))
-    stars = []
-
-    for index in range(player_count):
-        anchor = homeworld_anchor(index, player_count, scale, settings)
-        stars.append(create_star_record(
-            index,
-            anchor['x'] + (rng() - 0.5) * 44,
-            (rng() - 0.5) * min(56, height * 0.32),
-            anchor['z'] + (rng() - 0.5) * 44,
-            rng,
-            settings,
-        ))
-
-    while len(stars) < target_stars:
-        while True:
-            x = (rng() - 0.5) * width
-            y = (rng() - 0.5) * height
-            z = (rng() - 0.5) * depth
-            if not too_close(stars, x, y, z, min_distance):
-                break
-        stars.append(create_star_record(len(stars), x, y, z, rng, settings))
-
-    return stars
-
-
-def find_closest_unclaimed_star(stars, x, z):
-    best = None
-    best_distance = float('inf')
-    for star in stars:
-        if star['ownerId'] is not None:
-            continue
-        dx = star['x'] - x
-        dz = star['z'] - z
-        distance = dx * dx + dz * dz
-        if distance < best_distance:
-            best_distance = distance
-            best = star
-    return best
-
-
-def assign_homeworlds(state):
-    settings = settings_for_state(state)
-    for index, player in enumerate(state['players']):
-        star = state['stars'][index]
-        star['ownerId'] = index
-        star['homeworld'] = True
-        star['ships'] = settings['startingHomeworldShips']
-        star['economy'] = settings['startingEconomy']
-        star['industry'] = settings['startingIndustry']
-        star['science'] = settings['startingScience']
-        star['gate'] = True
-        player['homeStarId'] = star['id']
-
-
-def seed_neutral_stars(state, rng):
-    settings = settings_for_state(state)
-    gate_chance = RANDOM_GATE_CHANCES[settings['randomGates']]
-    for star in state['stars']:
-        if star['ownerId'] is not None:
-            continue
-        star['economy'] = 0
-        star['industry'] = 0
-        star['science'] = 0
-        star['ships'] = 0
-        star['gate'] = gate_chance > 0 and rng() < gate_chance
-
-
-def create_wormholes(rng, stars, player_count, settings=None):
-    settings = sanitize_game_settings(settings, player_count)
-    density = WORMHOLE_DENSITY_MULTIPLIERS[settings['wormholes']]
-    if density <= 0:
-        return []
-    links = []
-    used = set()
-    base_links = max(1, int(round(len(stars) / 14.0 + sanitize_player_count(player_count) / 4.0)))
-    target_links = int(max(1, round(base_links * density)))
-    attempts = 0
-    max_attempts = max(80, target_links * 120)
-    while len(links) < target_links and attempts < max_attempts:
-        attempts += 1
-        a = int(math.floor(rng() * len(stars)))
-        b = int(math.floor(rng() * len(stars)))
-        if a == b or (a, b) in used or (b, a) in used:
-            continue
-        if distance_between_stars(stars[a], stars[b]) < 180:
-            continue
-        used.add((a, b))
-        links.append({'a': a, 'b': b})
-    return links
-
-
-def create_new_game(seed=None, player_count=DEFAULT_PLAYER_COUNT, start_paused=False, settings=None):
-    if seed is None:
-        seed = int(time.time() * 1000)
-    settings = sanitize_game_settings(settings, player_count)
-    player_count = settings['playerCount']
-    star_count = estimate_star_count(player_count, settings['starsPerPlayer'])
-    rng = seeded_random(seed)
-    state = {
-        'seed': int(seed),
-        'running': True,
-        'paused': bool(start_paused),
-        'started': not bool(start_paused),
-        'speed': settings['startingSpeed'],
-        'clockHours': 0,
-        'productionCountdown': PRODUCTION_CYCLE_HOURS,
-        'messages': [],
-        'bulletins': [],
-        'mailThreads': [],
-        'allianceRequests': [],
-        'selection': None,
-        'nextCarrierId': 1,
-        'nextMailThreadId': 1,
-        'nextMailMessageId': 1,
-        'nextBulletinId': 1,
-        'nextAllianceRequestId': 1,
-        'players': [],
-        'stars': [],
-        'carriers': [],
-        'wormholes': [],
-        'visibility': {},
-        'config': {
-            'playerCount': player_count,
-            'starCount': star_count,
-            'settings': settings,
-            'gameName': settings['gameName'],
-            'description': settings['description'],
-        },
-    }
-    for index in range(player_count):
-        state['players'].append(create_player_record(index, settings))
-    initialize_relations(state)
-    state['stars'] = generate_stars(rng, player_count, star_count, settings)
-    state['config']['starCount'] = len(state['stars'])
-    assign_homeworlds(state)
-    seed_neutral_stars(state, rng)
-    state['wormholes'] = create_wormholes(rng, state['stars'], player_count, settings)
-    state['carriers'] = create_starting_carriers(state)
-    push_message(state, 'Command uplink active. Expand quickly, upgrade with intent, and keep your carriers moving.')
-    push_bulletin(state, BULLETIN_TEXT['initialBulletin'], None, 'news')
-    return state
 
 
 def hostility_until(state, first_id, second_id):
@@ -2227,84 +1662,3 @@ def apply_command(state, actor_id, command, payload=None):
         post_bulletin(state, actor_id, payload.get('text'))
         return
     raise CommandError('Unsupported command: ' + command)
-
-
-def create_perspective_mapping(total_players, viewer_player_id):
-    order = [viewer_player_id] + [player_id for player_id in range(total_players) if player_id != viewer_player_id]
-    old_to_new = {old_id: new_id for new_id, old_id in enumerate(order)}
-    return order, old_to_new
-
-
-def remap_player_map(mapping, old_to_new):
-    remapped = {}
-    for old_key, value in mapping.items():
-        remapped[old_to_new[int(old_key)]] = value
-    return remapped
-
-
-def remap_owner_id(value, old_to_new):
-    if value is None:
-        return None
-    return old_to_new[int(value)]
-
-
-def remap_scan_sharing(mapping, old_to_new):
-    remapped = {}
-    for old_key, value in (mapping or {}).items():
-        remapped[old_to_new[int(old_key)]] = normalize_scan_sharing_config(value)
-    return remapped
-
-
-def serialize_state_for_player(state, viewer_player_id):
-    snapshot = copy.deepcopy(state)
-    order, old_to_new = create_perspective_mapping(len(snapshot['players']), viewer_player_id)
-    original_players = copy.deepcopy(snapshot['players'])
-    viewer_visibility = compute_visibility_data(state, viewer_player_id) if is_dark_galaxy_active(state) else None
-    visible_carrier_ids = None
-    if viewer_visibility is not None:
-        visible_carrier_ids = {
-            carrier['id'] for carrier in state['carriers']
-            if is_carrier_visible_to_player(state, carrier, viewer_player_id, viewer_visibility)
-        }
-    snapshot['players'] = []
-    viewer = original_players[viewer_player_id]
-    for new_id, old_id in enumerate(order):
-        player = original_players[old_id]
-        player['id'] = new_id
-        player['relations'] = remap_player_map(player['relations'], old_to_new)
-        player['trust'] = remap_player_map(player['trust'], old_to_new)
-        player['hostilityUntil'] = remap_player_map(player.get('hostilityUntil', {}), old_to_new)
-        player['scanSharing'] = remap_scan_sharing(player.get('scanSharing', {}), old_to_new) if old_id == viewer_player_id else remap_scan_sharing({viewer_player_id: get_scan_sharing_config(player, viewer_player_id)}, old_to_new)
-        if old_id != viewer_player_id and viewer['relations'].get(old_id) != 'alliance':
-            player['researchFocus'] = None
-            player['queuedResearchFocus'] = None
-            player['researchProgress'] = 0
-        player['stats'] = None
-        snapshot['players'].append(player)
-    for star in snapshot['stars']:
-        star['ownerId'] = remap_owner_id(star['ownerId'], old_to_new)
-        star['invaderOwnerId'] = remap_owner_id(star['invaderOwnerId'], old_to_new)
-    if visible_carrier_ids is not None:
-        snapshot['carriers'] = [carrier for carrier in snapshot['carriers'] if carrier['id'] in visible_carrier_ids]
-    for carrier in snapshot['carriers']:
-        carrier['ownerId'] = remap_owner_id(carrier['ownerId'], old_to_new)
-    snapshot['mailThreads'] = [
-        thread for thread in snapshot.get('mailThreads', [])
-        if viewer_player_id in thread.get('participantIds', [])
-    ]
-    for thread in snapshot['mailThreads']:
-        thread['participantIds'] = [old_to_new[int(participant_id)] for participant_id in thread.get('participantIds', [])]
-        for message in thread.get('messages', []):
-            message['authorId'] = remap_owner_id(message.get('authorId'), old_to_new)
-    snapshot['allianceRequests'] = [
-        request for request in snapshot.get('allianceRequests', [])
-        if viewer_player_id in {request.get('fromId'), request.get('toId')}
-    ]
-    for request in snapshot['allianceRequests']:
-        request['fromId'] = remap_owner_id(request.get('fromId'), old_to_new)
-        request['toId'] = remap_owner_id(request.get('toId'), old_to_new)
-    for bulletin in snapshot.get('bulletins', []):
-        bulletin['authorId'] = remap_owner_id(bulletin.get('authorId'), old_to_new)
-    snapshot['selection'] = None
-    snapshot['visibility'] = {}
-    return snapshot
