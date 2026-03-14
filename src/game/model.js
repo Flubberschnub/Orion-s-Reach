@@ -31,8 +31,15 @@ export function createNewGame(seed) {
     clockHours: 0,
     productionCountdown: PRODUCTION_CYCLE_HOURS,
     messages: [],
+    bulletins: [],
+    mailThreads: [],
+    allianceRequests: [],
     selection: null,
     nextCarrierId: 1,
+    nextMailThreadId: 1,
+    nextMailMessageId: 1,
+    nextBulletinId: 1,
+    nextAllianceRequestId: 1,
     players: [],
     stars: [],
     carriers: [],
@@ -65,6 +72,8 @@ export function createNewGame(seed) {
       defeated: false,
       trust: {},
       relations: {},
+      hostilityUntil: {},
+      scanSharing: {},
       stats: null
     });
   }
@@ -76,6 +85,7 @@ export function createNewGame(seed) {
   state.wormholes = createWormholes(rng, state.stars);
   state.carriers = createStartingCarriers(state);
   state.messages.push({ hour: 0, text: "Command uplink active. Expand quickly, upgrade with intent, and keep your carriers moving." });
+  state.bulletins.push({ id: state.nextBulletinId++, hour: 0, text: "Galactic bulletin channel is now live. Behave with only moderate drama.", authorId: null, category: "news" });
   state.selection = { type: "star", id: state.players[HUMAN_PLAYER_ID].homeStarId };
   recomputeCaches(state);
   return state;
@@ -91,6 +101,73 @@ function initializeRelations(state) {
       state.players[first].trust[second] = 0.35 + Math.abs(Math.sin((first + 1) * (second + 2))) * 0.2;
     }
   }
+}
+
+function normalizeScanSharingConfig(config) {
+  if (config && config.mode === "all") {
+    return { mode: "all", starIds: [] };
+  }
+  const seen = {};
+  const starIds = [];
+  const rawStarIds = Array.isArray(config && config.starIds) ? config.starIds : Array.isArray(config) ? config : [];
+  for (let index = 0; index < rawStarIds.length; index += 1) {
+    const starId = sanitizeWholeNumber(rawStarIds[index]);
+    if (seen[starId]) {
+      continue;
+    }
+    seen[starId] = true;
+    starIds.push(starId);
+  }
+  return { mode: "custom", starIds };
+}
+
+function normalizeScanSharingMap(map) {
+  const normalized = {};
+  const source = map || {};
+  Object.keys(source).forEach((key) => {
+    normalized[String(sanitizeWholeNumber(key))] = normalizeScanSharingConfig(source[key]);
+  });
+  return normalized;
+}
+
+export function getScanSharingConfig(state, ownerId, targetId) {
+  const owner = getPlayer(state, ownerId);
+  if (!owner) {
+    return { mode: "custom", starIds: [] };
+  }
+  owner.scanSharing = normalizeScanSharingMap(owner.scanSharing);
+  return normalizeScanSharingConfig(owner.scanSharing[String(targetId)]);
+}
+
+export function sharedScanStarIds(state, ownerId, viewerId) {
+  const config = getScanSharingConfig(state, ownerId, viewerId);
+  const ownedIds = {};
+  ownedStarsFor(state, ownerId).forEach((star) => {
+    ownedIds[star.id] = true;
+  });
+  if (config.mode === "all") {
+    return Object.keys(ownedIds).map(Number).sort((first, second) => first - second);
+  }
+  return config.starIds.filter((starId) => ownedIds[starId]);
+}
+
+export function getMailThread(state, threadId) {
+  return (state.mailThreads || []).find((thread) => thread.id === threadId) || null;
+}
+
+export function getMailThreadsForPlayer(state, playerId) {
+  return (state.mailThreads || [])
+    .filter((thread) => Array.isArray(thread.participantIds) && thread.participantIds.includes(playerId))
+    .slice()
+    .sort((first, second) => (second.updatedHour || 0) - (first.updatedHour || 0) || second.id - first.id);
+}
+
+export function getIncomingAllianceRequests(state, playerId) {
+  return (state.allianceRequests || []).filter((request) => request.toId === playerId);
+}
+
+export function getOutgoingAllianceRequests(state, playerId) {
+  return (state.allianceRequests || []).filter((request) => request.fromId === playerId);
 }
 
 function generateStars(rng) {
@@ -265,11 +342,18 @@ export function normalizeGameState(state) {
   }
 
   state.messages = state.messages || [];
+  state.bulletins = state.bulletins || [];
+  state.mailThreads = state.mailThreads || [];
+  state.allianceRequests = state.allianceRequests || [];
   state.visibility = state.visibility || {};
   state.players = state.players || [];
   state.stars = state.stars || [];
   state.carriers = state.carriers || [];
   state.nextCarrierId = state.nextCarrierId || 1;
+  state.nextMailThreadId = state.nextMailThreadId || 1;
+  state.nextMailMessageId = state.nextMailMessageId || 1;
+  state.nextBulletinId = state.nextBulletinId || 1;
+  state.nextAllianceRequestId = state.nextAllianceRequestId || 1;
   state.started = state.started === undefined ? (state.clockHours > 0 || !state.paused) : !!state.started;
 
   state.players.forEach((player) => {
@@ -280,6 +364,63 @@ export function normalizeGameState(state) {
       : null;
     player.researchProgress = focusHidden ? 0 : sanitizeResearchProgress(player.researchProgress);
     player.hostilityUntil = player.hostilityUntil || {};
+    player.scanSharing = normalizeScanSharingMap(player.scanSharing);
+  });
+
+  state.mailThreads = state.mailThreads
+    .filter((thread) => thread && Array.isArray(thread.participantIds))
+    .map((thread) => ({
+      id: sanitizeWholeNumber(thread.id),
+      participantIds: thread.participantIds.map((participantId) => sanitizeWholeNumber(participantId)),
+      subject: String(thread.subject || '').trim().slice(0, 72) || 'Open channel',
+      createdHour: sanitizeWholeNumber(thread.createdHour),
+      updatedHour: sanitizeWholeNumber(thread.updatedHour),
+      messages: (thread.messages || []).map((message) => ({
+        id: sanitizeWholeNumber(message.id),
+        authorId: sanitizeWholeNumber(message.authorId),
+        hour: sanitizeWholeNumber(message.hour),
+        text: String(message.text || '').trim().slice(0, 600)
+      })).filter((message) => message.text)
+    }));
+  state.allianceRequests = state.allianceRequests
+    .filter((request) => request)
+    .map((request) => ({
+      id: sanitizeWholeNumber(request.id),
+      fromId: sanitizeWholeNumber(request.fromId),
+      toId: sanitizeWholeNumber(request.toId),
+      createdHour: sanitizeWholeNumber(request.createdHour),
+      status: request.status === 'accepted' || request.status === 'declined' ? request.status : 'pending'
+    }))
+    .filter((request) => request.status === 'pending');
+  state.bulletins = state.bulletins
+    .filter((entry) => entry)
+    .map((entry) => ({
+      id: sanitizeWholeNumber(entry.id),
+      hour: sanitizeWholeNumber(entry.hour),
+      text: String(entry.text || '').trim().slice(0, 280),
+      authorId: entry.authorId === null || entry.authorId === undefined ? null : sanitizeWholeNumber(entry.authorId),
+      category: entry.category === 'player' ? 'player' : 'news'
+    }))
+    .filter((entry) => entry.text);
+  state.mailThreads.forEach((thread) => {
+    if (thread.id >= state.nextMailThreadId) {
+      state.nextMailThreadId = thread.id + 1;
+    }
+    thread.messages.forEach((message) => {
+      if (message.id >= state.nextMailMessageId) {
+        state.nextMailMessageId = message.id + 1;
+      }
+    });
+  });
+  state.bulletins.forEach((entry) => {
+    if (entry.id >= state.nextBulletinId) {
+      state.nextBulletinId = entry.id + 1;
+    }
+  });
+  state.allianceRequests.forEach((request) => {
+    if (request.id >= state.nextAllianceRequestId) {
+      state.nextAllianceRequestId = request.id + 1;
+    }
   });
 
   state.stars.forEach((star) => {
@@ -354,7 +495,6 @@ function computeVisibilityData(state, playerId) {
   const relayExpanded = {};
   const wormholeNeighbors = {};
   const queue = [];
-  const alliedIds = [playerId];
 
   for (let linkIndex = 0; linkIndex < state.wormholes.length; linkIndex += 1) {
     const link = state.wormholes[linkIndex];
@@ -362,12 +502,6 @@ function computeVisibilityData(state, playerId) {
     wormholeNeighbors[link.a].push(link.b);
     wormholeNeighbors[link.b] = wormholeNeighbors[link.b] || [];
     wormholeNeighbors[link.b].push(link.a);
-  }
-
-  for (let index = 0; index < state.players.length; index += 1) {
-    if (index !== playerId && areAllied(state, playerId, index)) {
-      alliedIds.push(index);
-    }
   }
 
   function addStarScanSource(starId) {
@@ -388,8 +522,8 @@ function computeVisibilityData(state, playerId) {
     revealVisibleStars(state, point, range, visible, queue);
   }
 
-  const owned = alliedIds.flatMap((ownerId) => ownedStarsFor(state, ownerId));
-  const carriers = alliedIds.flatMap((ownerId) => carriersForOwner(state, ownerId));
+  const owned = ownedStarsFor(state, playerId);
+  const carriers = carriersForOwner(state, playerId);
 
   for (let ownedIndex = 0; ownedIndex < owned.length; ownedIndex += 1) {
     addStarScanSource(owned[ownedIndex].id);
@@ -397,6 +531,16 @@ function computeVisibilityData(state, playerId) {
 
   for (let carrierIndex = 0; carrierIndex < carriers.length; carrierIndex += 1) {
     addPointScanSource(carrierWorldPosition(state, carriers[carrierIndex]));
+  }
+
+  for (let ownerId = 0; ownerId < state.players.length; ownerId += 1) {
+    if (ownerId === playerId) {
+      continue;
+    }
+    const sharedStarIds = sharedScanStarIds(state, ownerId, playerId);
+    for (let sharedIndex = 0; sharedIndex < sharedStarIds.length; sharedIndex += 1) {
+      addStarScanSource(sharedStarIds[sharedIndex]);
+    }
   }
 
   for (let queueIndex = 0; queueIndex < queue.length; queueIndex += 1) {
@@ -780,11 +924,12 @@ export function canTradeWithPlayer(state, actorId, targetId) {
   return false;
 }
 
-export function techShareCost(state, actorId, targetId) {
+export function techShareCost(state, actorId, targetId, techId = null) {
   const settings = getStateSettings(state);
   const actor = getPlayer(state, actorId);
   const other = getPlayer(state, targetId);
-  if (!actor || !other || !actor.researchFocus) {
+  const selectedTech = techId || (actor && actor.researchFocus);
+  if (!actor || !other || !selectedTech) {
     return 0;
   }
   if (settings.tradeCost === 'free') {
@@ -793,7 +938,7 @@ export function techShareCost(state, actorId, targetId) {
   if (settings.tradeCost === 'flat_20') {
     return 20;
   }
-  return Math.max(25, (other.tech[actor.researchFocus] + 1) * 25);
+  return Math.max(25, (other.tech[selectedTech] + 1) * 25);
 }
 
 export function isTechEnabled(state, techId) {

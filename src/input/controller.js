@@ -7,9 +7,12 @@ import {
   createNewGame,
   ensureSelectionIsValid,
   getCarrier,
+  getMailThread,
   getPlayer,
   getRouteOrderDraft,
+  getScanSharingConfig,
   getStar,
+  ownedStarsFor,
   getWaypointOrder,
   normalizeGameState,
   normalizeWaypointOrder,
@@ -21,15 +24,21 @@ import {
   buildCarrier,
   buildGate,
   clearCarrierRoute,
+  createMailThread,
   giftCredits,
   humanSetRelation,
+  postBulletin,
   queueCarrierLaunch,
   queueWaypoint,
   removeWaypoint,
+  replyMailThread,
+  requestAlliance,
+  respondAllianceRequest,
   setTransferTarget,
   shareTech,
   transferAllShips,
   transferShips,
+  updateScanSharing,
   upgradeSelectedStar
 } from '../game/actions.js';
 import {
@@ -83,6 +92,46 @@ function handleFieldInput(event) {
 
   if (field === 'empire-batch-upgrade-budget') {
     app.ui.empireBatchUpgradeBudget = event.target.value;
+    return;
+  }
+
+  if (field === 'diplomacy-gift-amount') {
+    app.ui.diplomacyGiftDrafts[event.target.dataset.id] = event.target.value;
+    return;
+  }
+
+  if (field === 'diplomacy-tech') {
+    app.ui.diplomacyTechDrafts[event.target.dataset.id] = event.target.value;
+    return;
+  }
+
+  if (field === 'diplomacy-mail-subject') {
+    app.ui.diplomacyComposeSubject = event.target.value;
+    return;
+  }
+
+  if (field === 'diplomacy-mail-body') {
+    app.ui.diplomacyComposeBody = event.target.value;
+    return;
+  }
+
+  if (field === 'diplomacy-mail-participant') {
+    const playerId = String(Number(event.target.value));
+    if (event.target.checked) {
+      app.ui.diplomacyComposeParticipants[playerId] = true;
+    } else {
+      delete app.ui.diplomacyComposeParticipants[playerId];
+    }
+    return;
+  }
+
+  if (field === 'diplomacy-reply-body') {
+    app.ui.diplomacyReplyDrafts[event.target.dataset.id] = event.target.value;
+    return;
+  }
+
+  if (field === 'diplomacy-bulletin-text') {
+    app.ui.diplomacyBulletinDraft = event.target.value;
     return;
   }
 
@@ -197,6 +246,15 @@ async function handleActionClick(event) {
         app.ui.routeModeCarrierId = null;
         app.ui.routeOrderDrafts = {};
         app.ui.empireBatchUpgradeBudget = '100';
+        app.ui.diplomacySubtab = 'relations';
+        app.ui.diplomacySelectedThreadId = null;
+        app.ui.diplomacyGiftDrafts = {};
+        app.ui.diplomacyTechDrafts = {};
+        app.ui.diplomacyComposeParticipants = {};
+        app.ui.diplomacyComposeSubject = '';
+        app.ui.diplomacyComposeBody = '';
+        app.ui.diplomacyReplyDrafts = {};
+        app.ui.diplomacyBulletinDraft = '';
         app.ui.overlayStatsOpen = false;
         app.ui.overlayHelpOpen = true;
         app.ui.overlayInfraOpen = false;
@@ -325,23 +383,128 @@ async function handleActionClick(event) {
     } else {
       clearResearchQueue(getPlayer(app.state, HUMAN_PLAYER_ID), button.dataset.tech);
     }
+  } else if (action === 'set-diplomacy-subtab') {
+    app.ui.diplomacySubtab = button.dataset.tab || 'relations';
   } else if (action === 'set-relation') {
     if (isMultiplayerEnabled()) {
       await sendMultiplayerCommand('set_relation', { targetId: Number(button.dataset.id), relation: button.dataset.relation });
     } else {
       humanSetRelation(app.state, Number(button.dataset.id), button.dataset.relation);
     }
-  } else if (action === 'send-credits') {
+  } else if (action === 'request-alliance') {
     if (isMultiplayerEnabled()) {
-      await sendMultiplayerCommand('send_credits', { targetId: Number(button.dataset.id) });
+      await sendMultiplayerCommand('request_alliance', { targetId: Number(button.dataset.id) });
     } else {
-      giftCredits(app.state, Number(button.dataset.id));
+      requestAlliance(app.state, Number(button.dataset.id));
+    }
+  } else if (action === 'respond-alliance-request') {
+    const accept = button.dataset.accept === 'true';
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('respond_alliance_request', { requestId: Number(button.dataset.id), accept });
+    } else {
+      respondAllianceRequest(app.state, Number(button.dataset.id), accept);
+    }
+  } else if (action === 'send-credits') {
+    const targetId = Number(button.dataset.id);
+    const amount = sanitizeWholeNumber(app.ui.diplomacyGiftDrafts[String(targetId)] || button.dataset.amount || 0);
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('send_credits', { targetId, amount });
+    } else {
+      giftCredits(app.state, targetId, amount);
     }
   } else if (action === 'share-tech') {
+    const targetId = Number(button.dataset.id);
+    const tech = app.ui.diplomacyTechDrafts[String(targetId)] || button.dataset.tech;
     if (isMultiplayerEnabled()) {
-      await sendMultiplayerCommand('share_tech', { targetId: Number(button.dataset.id) });
+      await sendMultiplayerCommand('share_tech', { targetId, tech });
     } else {
-      shareTech(app.state, Number(button.dataset.id));
+      shareTech(app.state, targetId, tech);
+    }
+  } else if (action === 'set-scan-sharing-all') {
+    const targetId = Number(button.dataset.id);
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('set_scan_sharing', { targetId, mode: 'all', starIds: [] });
+    } else {
+      updateScanSharing(app.state, targetId, 'all', []);
+    }
+  } else if (action === 'clear-scan-sharing') {
+    const targetId = Number(button.dataset.id);
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('set_scan_sharing', { targetId, mode: 'custom', starIds: [] });
+    } else {
+      updateScanSharing(app.state, targetId, 'custom', []);
+    }
+  } else if (action === 'toggle-scan-sharing-star') {
+    const targetId = Number(button.dataset.id);
+    const starId = Number(button.dataset.starId);
+    const config = getScanSharingConfig(app.state, HUMAN_PLAYER_ID, targetId);
+    let nextStarIds;
+    if (config.mode === 'all') {
+      nextStarIds = ownedStarsFor(app.state, HUMAN_PLAYER_ID).map((star) => star.id).filter((id) => id !== starId);
+    } else {
+      const present = config.starIds.includes(starId);
+      nextStarIds = present ? config.starIds.filter((id) => id !== starId) : config.starIds.concat(starId);
+    }
+    if (isMultiplayerEnabled()) {
+      await sendMultiplayerCommand('set_scan_sharing', { targetId, mode: 'custom', starIds: nextStarIds });
+    } else {
+      updateScanSharing(app.state, targetId, 'custom', nextStarIds);
+    }
+  } else if (action === 'toggle-mail-participant') {
+    const playerId = String(Number(button.dataset.id));
+    if (app.ui.diplomacyComposeParticipants[playerId]) {
+      delete app.ui.diplomacyComposeParticipants[playerId];
+    } else {
+      app.ui.diplomacyComposeParticipants[playerId] = true;
+    }
+  } else if (action === 'create-mail-thread') {
+    const participantIds = Object.keys(app.ui.diplomacyComposeParticipants).filter((key) => app.ui.diplomacyComposeParticipants[key]).map(Number);
+    const subject = app.ui.diplomacyComposeSubject;
+    const body = app.ui.diplomacyComposeBody;
+    if (isMultiplayerEnabled()) {
+      const ok = await sendMultiplayerCommand('create_mail_thread', { participantIds, subject, body });
+      if (ok) {
+        app.ui.diplomacyComposeParticipants = {};
+        app.ui.diplomacyComposeSubject = '';
+        app.ui.diplomacyComposeBody = '';
+      }
+    } else {
+      const thread = createMailThread(app.state, participantIds, subject, body);
+      if (thread) {
+        app.ui.diplomacySelectedThreadId = thread.id;
+        app.ui.diplomacyComposeParticipants = {};
+        app.ui.diplomacyComposeSubject = '';
+        app.ui.diplomacyComposeBody = '';
+      }
+    }
+  } else if (action === 'select-mail-thread') {
+    app.ui.diplomacySelectedThreadId = Number(button.dataset.id);
+  } else if (action === 'reply-mail-thread') {
+    const threadId = Number(button.dataset.id);
+    const body = app.ui.diplomacyReplyDrafts[String(threadId)] || '';
+    if (isMultiplayerEnabled()) {
+      const ok = await sendMultiplayerCommand('reply_mail_thread', { threadId, body });
+      if (ok) {
+        delete app.ui.diplomacyReplyDrafts[String(threadId)];
+      }
+    } else {
+      const message = replyMailThread(app.state, threadId, body);
+      if (message) {
+        delete app.ui.diplomacyReplyDrafts[String(threadId)];
+      }
+    }
+  } else if (action === 'post-bulletin') {
+    const textValue = app.ui.diplomacyBulletinDraft;
+    if (isMultiplayerEnabled()) {
+      const ok = await sendMultiplayerCommand('post_bulletin', { text: textValue });
+      if (ok) {
+        app.ui.diplomacyBulletinDraft = '';
+      }
+    } else {
+      const posted = postBulletin(app.state, textValue);
+      if (posted) {
+        app.ui.diplomacyBulletinDraft = '';
+      }
     }
   }
 

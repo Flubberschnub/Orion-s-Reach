@@ -28,6 +28,15 @@ export const app = {
     forceSelectionRender: false,
     routeOrderDrafts: {},
     empireBatchUpgradeBudget: "100",
+    diplomacySubtab: "relations",
+    diplomacySelectedThreadId: null,
+    diplomacyGiftDrafts: {},
+    diplomacyTechDrafts: {},
+    diplomacyComposeParticipants: {},
+    diplomacyComposeSubject: "",
+    diplomacyComposeBody: "",
+    diplomacyReplyDrafts: {},
+    diplomacyBulletinDraft: "",
     layout: {
       leftCollapsed: false,
       rightCollapsed: false

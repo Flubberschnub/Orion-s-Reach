@@ -35,6 +35,7 @@ import {
   createCarrierAtStar,
   destroyCarrier,
   launchCarrierIfPossible,
+  pushBulletin,
   setSymmetricRelation
 } from "./actions.js";
 import {
@@ -43,6 +44,17 @@ import {
   randomFromState,
   titleCase
 } from "../core/utils.js";
+
+const CYCLE_BULLETIN_LINES = [
+  "Cycle desk: analysts confirm that pointing at the starmap still counts as strategy.",
+  "Market watch: warp gate contractors insist this cycle is absolutely normal.",
+  "Public service update: admirals are reminded not to park carriers inside diplomatic incidents.",
+  "Cycle gossip: several empires deny rumours that their science budget is just vibes.",
+  "Dispatch: a neutral world has once again reported being strategically adjacent to everything.",
+  "Comms satire hour: every empire claims to be winning the fog of war.",
+  "Economic review: accountants celebrate another profitable day in orbital paperwork.",
+  "Culture beat: citizens rate the current galactic tension as spicy but manageable."
+];
 
 export function advanceGameHour(state) {
   state.clockHours += 1;
@@ -72,19 +84,31 @@ export function advanceGameHour(state) {
 export function evaluateVictory(state) {
   const alive = [];
   for (let index = 0; index < state.players.length; index += 1) {
-    state.players[index].defeated = ownedStarsFor(state, index).length === 0;
-    if (!state.players[index].defeated) {
-      alive.push(index);
+    const player = state.players[index];
+    const wasDefeated = !!player.defeated;
+    player.defeated = ownedStarsFor(state, player.id).length === 0;
+    if (player.defeated && !wasDefeated) {
+      pushBulletin(state, player.name + " has been removed from the galactic board.", null, "news");
+    }
+    if (!player.defeated) {
+      alive.push(player.id);
     }
   }
-  if (state.players[HUMAN_PLAYER_ID].defeated) {
+  if (alive.length <= 1) {
     state.paused = true;
     state.running = false;
-    showToast("Your empire has fallen. Start a new campaign to try again.");
-  } else if (alive.length === 1 && alive[0] === HUMAN_PLAYER_ID) {
-    state.paused = true;
-    state.running = false;
-    showToast("Victory. Orion's Reach is yours.");
+    if (alive.length) {
+      const summary = getPlayer(state, alive[0]).name + " now controls Orion's Reach.";
+      state.messages.unshift(makeMessage(state.clockHours, summary));
+      pushBulletin(state, summary, null, "news");
+      if (getPlayer(state, alive[0]).isHuman) {
+        showToast("Victory achieved.");
+      }
+    } else {
+      const summary = "All empires have fallen.";
+      state.messages.unshift(makeMessage(state.clockHours, summary));
+      pushBulletin(state, summary, null, "news");
+    }
   }
 }
 
@@ -482,7 +506,6 @@ function resolveBankingCycle(state) {
     }
     const stars = ownedStarsFor(state, player.id);
     if (!stars.length) {
-      player.defeated = true;
       continue;
     }
     let economy = 0;
@@ -492,6 +515,12 @@ function resolveBankingCycle(state) {
     player.credits += economy * (6 + player.tech.banking * 2);
   }
   state.messages.unshift(makeMessage(state.clockHours, "Economic cycle resolved across the galaxy."));
+  pushBulletin(state, cycleBulletinText(state), null, "news");
+}
+
+function cycleBulletinText(state) {
+  const cycleIndex = Math.max(0, Math.floor(state.clockHours / PRODUCTION_CYCLE_HOURS));
+  return CYCLE_BULLETIN_LINES[(cycleIndex + Math.abs(Math.floor(state.seed || 0))) % CYCLE_BULLETIN_LINES.length];
 }
 
 function resolveResearchTick(state) {

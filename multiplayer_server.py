@@ -165,8 +165,10 @@ class Room:
 
     def _canonicalize_payload_locked(self, participant, command, payload):
         normalized = dict(payload or {})
-        if command in {'set_relation', 'send_credits', 'share_tech'} and 'targetId' in normalized:
+        if command in {'set_relation', 'request_alliance', 'send_credits', 'share_tech', 'set_scan_sharing'} and 'targetId' in normalized:
             normalized['targetId'] = self._client_target_to_canonical(participant, int(normalized['targetId']))
+        if command == 'create_mail_thread' and 'participantIds' in normalized:
+            normalized['participantIds'] = [self._client_target_to_canonical(participant, int(player_id)) for player_id in normalized.get('participantIds') or []]
         return normalized
 
     def handle_command(self, token, command, payload=None):

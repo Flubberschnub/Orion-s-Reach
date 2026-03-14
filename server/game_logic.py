@@ -7,6 +7,12 @@ REAL_MS_PER_GAME_HOUR = 60 * 60 * 1000
 PRODUCTION_CYCLE_HOURS = 24
 AI_INTERVAL_HOURS = 6
 MAX_MESSAGES = 160
+MAX_BULLETINS = 180
+MAX_MAIL_THREADS = 120
+MAX_THREAD_MESSAGES = 80
+MAX_BULLETIN_POST_LENGTH = 280
+MAX_MAIL_SUBJECT_LENGTH = 72
+MAX_MAIL_BODY_LENGTH = 600
 MIN_TICKS_PER_HOUR = 1
 MAX_TICKS_PER_HOUR = 3600
 
@@ -102,6 +108,17 @@ RESEARCH_COST_MULTIPLIERS = {
     'standard': 1.0,
     'expensive': 1.35,
 }
+
+CYCLE_BULLETIN_LINES = [
+    'Cycle desk: analysts confirm that pointing at the starmap still counts as strategy.',
+    'Market watch: warp gate contractors insist this cycle is absolutely normal.',
+    'Public service update: admirals are reminded not to park carriers inside diplomatic incidents.',
+    'Cycle gossip: several empires deny rumours that their science budget is just vibes.',
+    'Dispatch: a neutral world has once again reported being "strategically adjacent to everything."',
+    'Comms satire hour: every empire claims to be winning the fog of war.',
+    'Economic review: accountants celebrate another profitable day in orbital paperwork.',
+    'Culture beat: citizens rate the current galactic tension as "spicy but manageable."',
+]
 
 class CommandError(Exception):
     pass
@@ -211,6 +228,209 @@ def make_message(hour, text):
 def push_message(state, text):
     state['messages'].insert(0, make_message(state['clockHours'], text))
     del state['messages'][MAX_MESSAGES:]
+
+
+def make_bulletin(state, text, author_id=None, category='news'):
+    entry = {
+        'id': state.get('nextBulletinId', 1),
+        'hour': state['clockHours'],
+        'text': text,
+        'authorId': author_id,
+        'category': category,
+    }
+    state['nextBulletinId'] = entry['id'] + 1
+    return entry
+
+
+def push_bulletin(state, text, author_id=None, category='news'):
+    state.setdefault('bulletins', []).insert(0, make_bulletin(state, text, author_id, category))
+    del state['bulletins'][MAX_BULLETINS:]
+
+
+def cycle_bulletin_text(state):
+    cycle_index = max(0, state['clockHours'] // PRODUCTION_CYCLE_HOURS)
+    return CYCLE_BULLETIN_LINES[(cycle_index + int(state.get('seed', 0))) % len(CYCLE_BULLETIN_LINES)]
+
+
+def make_mail_message(state, author_id, text):
+    entry = {
+        'id': state.get('nextMailMessageId', 1),
+        'authorId': author_id,
+        'hour': state['clockHours'],
+        'text': text,
+    }
+    state['nextMailMessageId'] = entry['id'] + 1
+    return entry
+
+
+def normalize_scan_sharing_config(config):
+    if isinstance(config, dict) and config.get('mode') == 'all':
+        return {'mode': 'all', 'starIds': []}
+    raw_star_ids = config.get('starIds') if isinstance(config, dict) else config if isinstance(config, list) else []
+    star_ids = []
+    seen = set()
+    for star_id in raw_star_ids or []:
+        try:
+            normalized = int(star_id)
+        except (TypeError, ValueError):
+            continue
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        star_ids.append(normalized)
+    return {'mode': 'custom', 'starIds': star_ids}
+
+
+def get_scan_sharing_config(player, target_id):
+    sharing = player.setdefault('scanSharing', {})
+    raw = sharing.get(target_id, sharing.get(str(target_id)))
+    return normalize_scan_sharing_config(raw or {'mode': 'custom', 'starIds': []})
+
+
+def apply_scan_sharing_config(player, target_id, config):
+    normalized = normalize_scan_sharing_config(config)
+    player.setdefault('scanSharing', {})[target_id] = normalized
+    return normalized
+
+
+def shared_scan_star_ids(state, owner_id, viewer_id):
+    owner = get_player(state, owner_id)
+    if not owner:
+        return []
+    config = get_scan_sharing_config(owner, viewer_id)
+    owned_ids = {star['id'] for star in owned_stars_for(state, owner_id)}
+    if config['mode'] == 'all':
+        return sorted(owned_ids)
+    return [star_id for star_id in config['starIds'] if star_id in owned_ids]
+
+
+def update_scan_sharing(state, actor_id, target_id, mode='custom', star_ids=None, announce=True):
+    if actor_id == target_id:
+        raise CommandError('Scanning data can only be shared with another empire.')
+    actor = get_player(state, actor_id)
+    target = get_player(state, target_id)
+    if not actor or not target:
+        raise CommandError('Unknown empire.')
+    if mode == 'all':
+        config = {'mode': 'all', 'starIds': []}
+    else:
+        owned_ids = {star['id'] for star in owned_stars_for(state, actor_id)}
+        filtered = []
+        seen = set()
+        for star_id in star_ids or []:
+            try:
+                normalized = int(star_id)
+            except (TypeError, ValueError):
+                continue
+            if normalized not in owned_ids or normalized in seen:
+                continue
+            seen.add(normalized)
+            filtered.append(normalized)
+        config = {'mode': 'custom', 'starIds': filtered}
+    apply_scan_sharing_config(actor, target_id, config)
+    if announce:
+        description = 'all scanners' if config['mode'] == 'all' else (str(len(config['starIds'])) + ' scanner' + ('' if len(config['starIds']) == 1 else 's'))
+        push_message(state, actor['name'] + ' updated shared scanning for ' + target['name'] + ' (' + description + ').')
+    return config
+
+
+def clear_scan_sharing_between(state, first_id, second_id):
+    first = get_player(state, first_id)
+    second = get_player(state, second_id)
+    if first:
+        first.setdefault('scanSharing', {}).pop(second_id, None)
+        first['scanSharing'].pop(str(second_id), None)
+    if second:
+        second.setdefault('scanSharing', {}).pop(first_id, None)
+        second['scanSharing'].pop(str(first_id), None)
+
+
+def grant_default_alliance_scan_sharing(state, first_id, second_id):
+    update_scan_sharing(state, first_id, second_id, mode='all', announce=False)
+    update_scan_sharing(state, second_id, first_id, mode='all', announce=False)
+
+
+def get_mail_thread(state, thread_id):
+    for thread in state.get('mailThreads', []):
+        if thread['id'] == thread_id:
+            return thread
+    return None
+
+
+def get_alliance_request(state, request_id):
+    for request in state.get('allianceRequests', []):
+        if request['id'] == request_id:
+            return request
+    return None
+
+
+def find_pending_alliance_request(state, first_id, second_id):
+    for request in state.get('allianceRequests', []):
+        if request.get('status') != 'pending':
+            continue
+        if request['fromId'] == first_id and request['toId'] == second_id:
+            return request
+    return None
+
+
+def clear_alliance_requests_between(state, first_id, second_id):
+    state['allianceRequests'] = [
+        request for request in state.get('allianceRequests', [])
+        if {request['fromId'], request['toId']} != {first_id, second_id}
+    ]
+
+
+def create_mail_thread(state, actor_id, participant_ids, subject, body):
+    participants = []
+    seen = {actor_id}
+    for participant_id in participant_ids or []:
+        try:
+            normalized = int(participant_id)
+        except (TypeError, ValueError):
+            continue
+        if normalized == actor_id or normalized in seen or normalized < 0 or normalized >= len(state['players']):
+            continue
+        seen.add(normalized)
+        participants.append(normalized)
+    if not participants:
+        raise CommandError('Choose at least one other empire for the thread.')
+    subject_value = sanitize_text(subject, MAX_MAIL_SUBJECT_LENGTH, '') or 'Open channel'
+    body_value = sanitize_text(body, MAX_MAIL_BODY_LENGTH, '')
+    if not body_value:
+        raise CommandError('Mail body cannot be empty.')
+    thread = {
+        'id': state.get('nextMailThreadId', 1),
+        'participantIds': [actor_id] + participants,
+        'subject': subject_value,
+        'createdHour': state['clockHours'],
+        'updatedHour': state['clockHours'],
+        'messages': [make_mail_message(state, actor_id, body_value)],
+    }
+    state['nextMailThreadId'] = thread['id'] + 1
+    state.setdefault('mailThreads', []).insert(0, thread)
+    del state['mailThreads'][MAX_MAIL_THREADS:]
+    return thread
+
+
+def reply_mail_thread(state, actor_id, thread_id, body):
+    thread = get_mail_thread(state, thread_id)
+    if not thread or actor_id not in thread['participantIds']:
+        raise CommandError('Mail thread is unavailable.')
+    body_value = sanitize_text(body, MAX_MAIL_BODY_LENGTH, '')
+    if not body_value:
+        raise CommandError('Mail body cannot be empty.')
+    thread['messages'].append(make_mail_message(state, actor_id, body_value))
+    del thread['messages'][:-MAX_THREAD_MESSAGES]
+    thread['updatedHour'] = state['clockHours']
+    state['mailThreads'].sort(key=lambda entry: (entry.get('updatedHour', 0), entry.get('id', 0)), reverse=True)
+    return thread
+
+
+def post_bulletin(state, actor_id, text):
+    body = sanitize_text(text, MAX_BULLETIN_POST_LENGTH, '')
+    if not body:
+        raise CommandError('Bulletin post cannot be empty.')
+    push_bulletin(state, body, actor_id, 'player')
 
 
 def default_waypoint_order():
@@ -410,15 +630,10 @@ def compute_visibility_data(state, player_id):
     relay_expanded = set()
     wormhole_neighbors = {}
     queue = []
-    allied_ids = [player_id]
 
     for link in state['wormholes']:
         wormhole_neighbors.setdefault(link['a'], []).append(link['b'])
         wormhole_neighbors.setdefault(link['b'], []).append(link['a'])
-
-    for index in range(len(state['players'])):
-        if index != player_id and are_allied(state, player_id, index):
-            allied_ids.append(index)
 
     def add_star_scan_source(star_id):
         if star_id in relay_expanded:
@@ -434,11 +649,16 @@ def compute_visibility_data(state, player_id):
         scan_sources.append({'x': point['x'], 'y': point['y'], 'z': point['z']})
         reveal_visible_stars(state, point, range_limit, visible, queue)
 
-    for owner_id in allied_ids:
-        for star in owned_stars_for(state, owner_id):
-            add_star_scan_source(star['id'])
-        for carrier in carriers_for_owner(state, owner_id):
-            add_point_scan_source(carrier_world_position(state, carrier))
+    for star in owned_stars_for(state, player_id):
+        add_star_scan_source(star['id'])
+    for carrier in carriers_for_owner(state, player_id):
+        add_point_scan_source(carrier_world_position(state, carrier))
+
+    for owner_id in range(len(state['players'])):
+        if owner_id == player_id:
+            continue
+        for shared_star_id in shared_scan_star_ids(state, owner_id, player_id):
+            add_star_scan_source(shared_star_id)
 
     queue_index = 0
     while queue_index < len(queue):
@@ -727,6 +947,7 @@ def create_player_record(index, settings):
         'trust': {},
         'relations': {},
         'hostilityUntil': {},
+        'scanSharing': {},
         'stats': None,
         'homeStarId': None,
     }
@@ -879,8 +1100,15 @@ def create_new_game(seed=None, player_count=DEFAULT_PLAYER_COUNT, start_paused=F
         'clockHours': 0,
         'productionCountdown': PRODUCTION_CYCLE_HOURS,
         'messages': [],
+        'bulletins': [],
+        'mailThreads': [],
+        'allianceRequests': [],
         'selection': None,
         'nextCarrierId': 1,
+        'nextMailThreadId': 1,
+        'nextMailMessageId': 1,
+        'nextBulletinId': 1,
+        'nextAllianceRequestId': 1,
         'players': [],
         'stars': [],
         'carriers': [],
@@ -904,6 +1132,7 @@ def create_new_game(seed=None, player_count=DEFAULT_PLAYER_COUNT, start_paused=F
     state['wormholes'] = create_wormholes(rng, state['stars'], player_count, settings)
     state['carriers'] = create_starting_carriers(state)
     push_message(state, 'Command uplink active. Expand quickly, upgrade with intent, and keep your carriers moving.')
+    push_bulletin(state, 'Galactic bulletin channel is now live. Behave with only moderate drama.', None, 'news')
     return state
 
 
@@ -974,20 +1203,32 @@ def adjust_trust(state, first_id, second_id, delta):
 
 def set_symmetric_relation(state, first_id, second_id, relation):
     settings = settings_for_state(state)
-    previous_relation = state['players'][first_id]['relations'].get(second_id, 'neutral')
+    first_player = state['players'][first_id]
+    second_player = state['players'][second_id]
+    previous_relation = first_player['relations'].get(second_id, 'neutral')
     if relation == 'alliance' and not settings['formalAlliances']:
         raise CommandError('Formal alliances are disabled in this room.')
-    state['players'][first_id]['relations'][second_id] = relation
-    state['players'][second_id]['relations'][first_id] = relation
+    first_player['relations'][second_id] = relation
+    second_player['relations'][first_id] = relation
+    clear_alliance_requests_between(state, first_id, second_id)
+    if relation == 'alliance':
+        grant_default_alliance_scan_sharing(state, first_id, second_id)
+    if relation == 'war':
+        clear_scan_sharing_between(state, first_id, second_id)
     if relation == 'war' and previous_relation == 'alliance' and settings['allianceBreakDelayHours'] > 0:
         war_hour = state['clockHours'] + settings['allianceBreakDelayHours']
-        state['players'][first_id]['hostilityUntil'][second_id] = war_hour
-        state['players'][second_id]['hostilityUntil'][first_id] = war_hour
-        push_message(state, state['players'][first_id]['name'] + ' and ' + state['players'][second_id]['name'] + ' declared war. Hostilities begin in ' + str(settings['allianceBreakDelayHours']) + 'h.')
+        first_player['hostilityUntil'][second_id] = war_hour
+        second_player['hostilityUntil'][first_id] = war_hour
+        text = first_player['name'] + ' and ' + second_player['name'] + ' declared war. Hostilities begin in ' + str(settings['allianceBreakDelayHours']) + 'h.'
+        push_message(state, text)
+        push_bulletin(state, text, None, 'news')
     else:
-        state['players'][first_id].setdefault('hostilityUntil', {}).pop(second_id, None)
-        state['players'][second_id].setdefault('hostilityUntil', {}).pop(first_id, None)
-        push_message(state, state['players'][first_id]['name'] + ' and ' + state['players'][second_id]['name'] + ' are now in ' + relation + '.')
+        first_player.setdefault('hostilityUntil', {}).pop(second_id, None)
+        second_player.setdefault('hostilityUntil', {}).pop(first_id, None)
+        text = first_player['name'] + ' and ' + second_player['name'] + ' are now in ' + relation + '.'
+        push_message(state, text)
+        if relation == 'war':
+            push_bulletin(state, text, None, 'news')
     adjust_trust(state, first_id, second_id, 0.1 if relation == 'alliance' else -0.1 if relation == 'war' else 0.04)
 
 
@@ -1250,17 +1491,69 @@ def clear_research_queue(player, tech_id=None):
 
 
 def human_set_relation(state, actor_id, target_id, relation):
-    if relation == 'alliance' and not settings_for_state(state)['formalAlliances']:
-        raise CommandError('Formal alliances are disabled in this room.')
-    target_player = get_player(state, target_id)
-    if target_player['isHuman']:
-        set_symmetric_relation(state, actor_id, target_id, relation)
+    if relation == 'alliance':
+        request_alliance(state, actor_id, target_id)
         return
+    target_player = get_player(state, target_id)
+    if not target_player:
+        raise CommandError('Unknown empire.')
     accepted = relation in {'war', 'truce', 'neutral'} or ai_accepts_relation(state, actor_id, target_id, relation)
     if not accepted:
         adjust_trust(state, actor_id, target_id, -0.05)
         raise CommandError(target_player['name'] + ' refused the proposal.')
     set_symmetric_relation(state, actor_id, target_id, relation)
+
+
+def request_alliance(state, actor_id, target_id):
+    settings = settings_for_state(state)
+    if not settings['formalAlliances']:
+        raise CommandError('Formal alliances are disabled in this room.')
+    if actor_id == target_id:
+        raise CommandError('You already command that empire.')
+    actor = get_player(state, actor_id)
+    target = get_player(state, target_id)
+    if not target or target.get('defeated'):
+        raise CommandError('That empire cannot answer diplomacy right now.')
+    if actor['relations'][target_id] == 'alliance':
+        raise CommandError('You are already allied.')
+    reverse_request = find_pending_alliance_request(state, target_id, actor_id)
+    if reverse_request:
+        respond_alliance_request(state, actor_id, reverse_request['id'], True)
+        return reverse_request
+    existing = find_pending_alliance_request(state, actor_id, target_id)
+    if existing:
+        raise CommandError('Alliance request already sent.')
+    if not target['isHuman']:
+        if not ai_accepts_relation(state, actor_id, target_id, 'alliance'):
+            adjust_trust(state, actor_id, target_id, -0.05)
+            raise CommandError(target['name'] + ' refused the alliance proposal.')
+        set_symmetric_relation(state, actor_id, target_id, 'alliance')
+        return None
+    request = {
+        'id': state.get('nextAllianceRequestId', 1),
+        'fromId': actor_id,
+        'toId': target_id,
+        'createdHour': state['clockHours'],
+        'status': 'pending',
+    }
+    state['nextAllianceRequestId'] = request['id'] + 1
+    state.setdefault('allianceRequests', []).insert(0, request)
+    push_message(state, actor['name'] + ' proposed a formal alliance to ' + target['name'] + '.')
+    return request
+
+
+def respond_alliance_request(state, actor_id, request_id, accept):
+    request = get_alliance_request(state, request_id)
+    if not request or request.get('status') != 'pending' or request['toId'] != actor_id:
+        raise CommandError('Alliance request is no longer available.')
+    request['status'] = 'accepted' if accept else 'declined'
+    state['allianceRequests'] = [entry for entry in state['allianceRequests'] if entry['id'] != request_id]
+    if accept:
+        set_symmetric_relation(state, request['fromId'], request['toId'], 'alliance')
+    else:
+        adjust_trust(state, request['fromId'], request['toId'], -0.03)
+        push_message(state, get_player(state, actor_id)['name'] + ' declined an alliance proposal from ' + get_player(state, request['fromId'])['name'] + '.')
+    return request
 
 
 def ai_accepts_relation(state, actor_id, ai_id, relation):
@@ -1276,35 +1569,41 @@ def ai_accepts_relation(state, actor_id, ai_id, relation):
     return True
 
 
-def gift_credits(state, actor_id, target_id):
+def gift_credits(state, actor_id, target_id, amount):
     actor = get_player(state, actor_id)
+    target = get_player(state, target_id)
+    value = sanitize_whole_number(amount)
+    if value <= 0:
+        raise CommandError('Gift amount must be above zero.')
     if not can_trade_with_player(state, actor_id, target_id):
         raise CommandError('Trade scanning rules prevent that transfer right now.')
-    if actor['credits'] < 25:
-        raise CommandError('Not enough credits to send a gift.')
-    actor['credits'] -= 25
-    get_player(state, target_id)['credits'] += 25
-    adjust_trust(state, actor_id, target_id, 0.12)
-    push_message(state, actor['name'] + ' transferred 25 credits to ' + get_player(state, target_id)['name'] + '.')
+    if actor['credits'] < value:
+        raise CommandError('Not enough credits to send that gift.')
+    actor['credits'] -= value
+    target['credits'] += value
+    adjust_trust(state, actor_id, target_id, min(0.22, 0.04 + value / 500.0))
+    push_message(state, actor['name'] + ' transferred ' + str(value) + ' credits to ' + target['name'] + '.')
 
 
-def share_tech(state, actor_id, target_id):
+def share_tech(state, actor_id, target_id, tech_id):
     actor = get_player(state, actor_id)
     other = get_player(state, target_id)
     if actor['relations'][target_id] != 'alliance':
         raise CommandError('Only allies will accept direct tech sharing.')
     if not can_trade_with_player(state, actor_id, target_id):
         raise CommandError('Trade scanning rules prevent that exchange right now.')
-    focus = actor['researchFocus']
-    if actor['tech'][focus] <= other['tech'][focus]:
-        raise CommandError(other['name'] + ' already matches your ' + title_case(focus) + ' level.')
-    cost = tech_share_cost(state, actor, other, focus)
+    if not is_valid_tech_id(tech_id) or not is_tech_enabled_in_settings(settings_for_state(state), tech_id):
+        raise CommandError('That technology is unavailable in this room.')
+    if actor['tech'][tech_id] <= other['tech'][tech_id]:
+        raise CommandError(other['name'] + ' already matches your ' + title_case(tech_id) + ' level.')
+    cost = tech_share_cost(state, actor, other, tech_id)
     if actor['credits'] < cost:
         raise CommandError('You need ' + str(cost) + ' credits to coordinate the exchange.')
     actor['credits'] -= cost
-    other['tech'][focus] += 1
+    other['tech'][tech_id] += 1
     adjust_trust(state, actor_id, target_id, 0.18)
-    push_message(state, actor['name'] + ' shared ' + title_case(focus) + ' research with ' + other['name'] + ' for ' + str(cost) + ' credits.')
+    push_message(state, actor['name'] + ' shared ' + title_case(tech_id) + ' research with ' + other['name'] + ' for ' + str(cost) + ' credits.')
+
 
 def present_owners_at_star(state, star):
     owners = {}
@@ -1639,6 +1938,7 @@ def resolve_banking_cycle(state):
         economy = sum(star['economy'] for star in stars)
         player['credits'] += economy * (6 + player['tech']['banking'] * 2)
     push_message(state, 'Economic cycle resolved across the galaxy.')
+    push_bulletin(state, cycle_bulletin_text(state), None, 'news')
 
 
 def grant_research(state, player, amount):
@@ -1775,16 +2075,23 @@ def run_ai_turn(state):
 def evaluate_victory(state):
     alive = []
     for player in state['players']:
+        was_defeated = bool(player.get('defeated'))
         player['defeated'] = len(owned_stars_for(state, player['id'])) == 0
+        if player['defeated'] and not was_defeated:
+            push_bulletin(state, player['name'] + ' has been removed from the galactic board.', None, 'news')
         if not player['defeated']:
             alive.append(player['id'])
     if len(alive) <= 1:
         state['paused'] = True
         state['running'] = False
         if alive:
-            push_message(state, get_player(state, alive[0])['name'] + ' now controls Orion\'s Reach.')
+            text = get_player(state, alive[0])['name'] + " now controls Orion's Reach."
+            push_message(state, text)
+            push_bulletin(state, text, None, 'news')
         else:
-            push_message(state, 'All empires have fallen.')
+            text = 'All empires have fallen.'
+            push_message(state, text)
+            push_bulletin(state, text, None, 'news')
 
 
 def advance_game_hour(state):
@@ -1879,11 +2186,29 @@ def apply_command(state, actor_id, command, payload=None):
     if command == 'set_relation':
         human_set_relation(state, actor_id, int(payload['targetId']), payload['relation'])
         return
+    if command == 'request_alliance':
+        request_alliance(state, actor_id, int(payload['targetId']))
+        return
+    if command == 'respond_alliance_request':
+        respond_alliance_request(state, actor_id, int(payload['requestId']), sanitize_bool(payload.get('accept'), False))
+        return
     if command == 'send_credits':
-        gift_credits(state, actor_id, int(payload['targetId']))
+        gift_credits(state, actor_id, int(payload['targetId']), payload.get('amount', 0))
         return
     if command == 'share_tech':
-        share_tech(state, actor_id, int(payload['targetId']))
+        share_tech(state, actor_id, int(payload['targetId']), payload.get('tech'))
+        return
+    if command == 'set_scan_sharing':
+        update_scan_sharing(state, actor_id, int(payload['targetId']), payload.get('mode', 'custom'), payload.get('starIds'))
+        return
+    if command == 'create_mail_thread':
+        create_mail_thread(state, actor_id, payload.get('participantIds'), payload.get('subject'), payload.get('body'))
+        return
+    if command == 'reply_mail_thread':
+        reply_mail_thread(state, actor_id, int(payload['threadId']), payload.get('body'))
+        return
+    if command == 'post_bulletin':
+        post_bulletin(state, actor_id, payload.get('text'))
         return
     raise CommandError('Unsupported command: ' + command)
 
@@ -1907,6 +2232,13 @@ def remap_owner_id(value, old_to_new):
     return old_to_new[int(value)]
 
 
+def remap_scan_sharing(mapping, old_to_new):
+    remapped = {}
+    for old_key, value in (mapping or {}).items():
+        remapped[old_to_new[int(old_key)]] = normalize_scan_sharing_config(value)
+    return remapped
+
+
 def serialize_state_for_player(state, viewer_player_id):
     snapshot = copy.deepcopy(state)
     order, old_to_new = create_perspective_mapping(len(snapshot['players']), viewer_player_id)
@@ -1926,6 +2258,7 @@ def serialize_state_for_player(state, viewer_player_id):
         player['relations'] = remap_player_map(player['relations'], old_to_new)
         player['trust'] = remap_player_map(player['trust'], old_to_new)
         player['hostilityUntil'] = remap_player_map(player.get('hostilityUntil', {}), old_to_new)
+        player['scanSharing'] = remap_scan_sharing(player.get('scanSharing', {}), old_to_new) if old_id == viewer_player_id else remap_scan_sharing({viewer_player_id: get_scan_sharing_config(player, viewer_player_id)}, old_to_new)
         if old_id != viewer_player_id and viewer['relations'].get(old_id) != 'alliance':
             player['researchFocus'] = None
             player['queuedResearchFocus'] = None
@@ -1939,6 +2272,23 @@ def serialize_state_for_player(state, viewer_player_id):
         snapshot['carriers'] = [carrier for carrier in snapshot['carriers'] if carrier['id'] in visible_carrier_ids]
     for carrier in snapshot['carriers']:
         carrier['ownerId'] = remap_owner_id(carrier['ownerId'], old_to_new)
+    snapshot['mailThreads'] = [
+        thread for thread in snapshot.get('mailThreads', [])
+        if viewer_player_id in thread.get('participantIds', [])
+    ]
+    for thread in snapshot['mailThreads']:
+        thread['participantIds'] = [old_to_new[int(participant_id)] for participant_id in thread.get('participantIds', [])]
+        for message in thread.get('messages', []):
+            message['authorId'] = remap_owner_id(message.get('authorId'), old_to_new)
+    snapshot['allianceRequests'] = [
+        request for request in snapshot.get('allianceRequests', [])
+        if viewer_player_id in {request.get('fromId'), request.get('toId')}
+    ]
+    for request in snapshot['allianceRequests']:
+        request['fromId'] = remap_owner_id(request.get('fromId'), old_to_new)
+        request['toId'] = remap_owner_id(request.get('toId'), old_to_new)
+    for bulletin in snapshot.get('bulletins', []):
+        bulletin['authorId'] = remap_owner_id(bulletin.get('authorId'), old_to_new)
     snapshot['selection'] = None
     snapshot['visibility'] = {}
     return snapshot

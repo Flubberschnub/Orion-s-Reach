@@ -1,24 +1,29 @@
 import { app } from "../core/app-context.js";
 import { HUMAN_PLAYER_ID, RELATIONS } from "../core/config.js";
 import { makeMessage, showToast } from "../core/feedback.js";
+import { getStateSettings } from "../core/game-settings.js";
 import {
+  canTradeWithPlayer,
   canTravelDirect,
   carrierCost,
   gateCost,
   getCarrier,
+  getMailThread,
   getPlayer,
   getRouteOrderDraft,
+  getScanSharingConfig,
   ownedStarsFor,
   getStar,
   getWaypointOrder,
   getWaypointStarId,
+  techShareCost,
   upgradeCost,
   canUpgradeStar,
   createWaypoint,
   computePower,
   travelHours
 } from "./model.js";
-import { clamp, distanceBetweenStars, titleCase } from "../core/utils.js";
+import { clamp, distanceBetweenStars, sanitizeWholeNumber, titleCase } from "../core/utils.js";
 
 export function upgradeSelectedStar(state, starId, field) {
   const star = getStar(state, starId);
@@ -331,7 +336,93 @@ export function claimNeutralStar(state, star, ownerId) {
   state.messages.unshift(makeMessage(state.clockHours, getPlayer(state, ownerId).name + " claimed " + star.name + "."));
 }
 
+function makeBulletinEntry(state, text, authorId = null, category = "news") {
+  const entry = {
+    id: state.nextBulletinId || 1,
+    hour: state.clockHours,
+    text,
+    authorId,
+    category
+  };
+  state.nextBulletinId = entry.id + 1;
+  return entry;
+}
+
+export function pushBulletin(state, text, authorId = null, category = "news") {
+  state.bulletins = state.bulletins || [];
+  state.bulletins.unshift(makeBulletinEntry(state, text, authorId, category));
+  if (state.bulletins.length > 180) {
+    state.bulletins.length = 180;
+  }
+}
+
+function clearAllianceRequestsBetween(state, firstId, secondId) {
+  state.allianceRequests = (state.allianceRequests || []).filter((request) => {
+    return !(request && ((request.fromId === firstId && request.toId === secondId) || (request.fromId === secondId && request.toId === firstId)));
+  });
+}
+
+function findPendingAllianceRequest(state, fromId, toId) {
+  return (state.allianceRequests || []).find((request) => request.fromId === fromId && request.toId === toId) || null;
+}
+
+function clearScanSharingBetween(state, firstId, secondId) {
+  const first = getPlayer(state, firstId);
+  const second = getPlayer(state, secondId);
+  if (first && first.scanSharing) {
+    delete first.scanSharing[String(secondId)];
+  }
+  if (second && second.scanSharing) {
+    delete second.scanSharing[String(firstId)];
+  }
+}
+
+export function updateScanSharing(state, targetId, mode = "custom", starIds = null, actorId = HUMAN_PLAYER_ID, announce = true) {
+  const actor = getPlayer(state, actorId);
+  const target = getPlayer(state, targetId);
+  if (!actor || !target || actorId === targetId) {
+    showToast("Scanning data can only be shared with another empire.");
+    return null;
+  }
+  const ownedIds = {};
+  ownedStarsFor(state, actorId).forEach((star) => {
+    ownedIds[star.id] = true;
+  });
+  let config;
+  if (mode === "all") {
+    config = { mode: "all", starIds: [] };
+  } else {
+    const seen = {};
+    const filtered = [];
+    (starIds || []).forEach((starId) => {
+      const normalized = sanitizeWholeNumber(starId);
+      if (!ownedIds[normalized] || seen[normalized]) {
+        return;
+      }
+      seen[normalized] = true;
+      filtered.push(normalized);
+    });
+    config = { mode: "custom", starIds: filtered };
+  }
+  actor.scanSharing = actor.scanSharing || {};
+  actor.scanSharing[String(targetId)] = config;
+  if (announce) {
+    const description = config.mode === "all" ? "all scanners" : (config.starIds.length + " scanner" + (config.starIds.length === 1 ? "" : "s"));
+    state.messages.unshift(makeMessage(state.clockHours, actor.name + " updated shared scanning for " + target.name + " (" + description + ")."));
+  }
+  return config;
+}
+
+function grantDefaultAllianceScanSharing(state, firstId, secondId) {
+  updateScanSharing(state, secondId, "all", null, firstId, false);
+  updateScanSharing(state, firstId, "all", null, secondId, false);
+}
+
 export function humanSetRelation(state, targetId, relation) {
+  if (relation === "alliance") {
+    requestAlliance(state, targetId);
+    return;
+  }
   const accepted = relation === "war" || relation === "truce" || relation === "neutral" || aiAcceptsRelation(state, targetId, relation);
   if (!accepted) {
     showToast(getPlayer(state, targetId).name + " refused the proposal.");
@@ -339,6 +430,73 @@ export function humanSetRelation(state, targetId, relation) {
     return;
   }
   setSymmetricRelation(state, HUMAN_PLAYER_ID, targetId, relation);
+}
+
+export function requestAlliance(state, targetId, actorId = HUMAN_PLAYER_ID) {
+  const settings = getStateSettings(state);
+  if (!settings.formalAlliances) {
+    showToast("Formal alliances are disabled in this room.");
+    return null;
+  }
+  if (actorId === targetId) {
+    return null;
+  }
+  const actor = getPlayer(state, actorId);
+  const target = getPlayer(state, targetId);
+  if (!target || target.defeated) {
+    showToast("That empire cannot answer diplomacy right now.");
+    return null;
+  }
+  if (actor.relations[targetId] === "alliance") {
+    showToast("You are already allied.");
+    return null;
+  }
+  const reverseRequest = findPendingAllianceRequest(state, targetId, actorId);
+  if (reverseRequest) {
+    respondAllianceRequest(state, reverseRequest.id, true, actorId);
+    return reverseRequest;
+  }
+  if (findPendingAllianceRequest(state, actorId, targetId)) {
+    showToast("Alliance request already sent.");
+    return null;
+  }
+  if (!target.isHuman) {
+    if (!aiAcceptsRelation(state, targetId, "alliance")) {
+      showToast(target.name + " refused the alliance proposal.");
+      adjustTrust(state, actorId, targetId, -0.05);
+      return null;
+    }
+    setSymmetricRelation(state, actorId, targetId, "alliance");
+    return null;
+  }
+  const request = {
+    id: state.nextAllianceRequestId || 1,
+    fromId: actorId,
+    toId: targetId,
+    createdHour: state.clockHours,
+    status: "pending"
+  };
+  state.nextAllianceRequestId = request.id + 1;
+  state.allianceRequests = state.allianceRequests || [];
+  state.allianceRequests.unshift(request);
+  state.messages.unshift(makeMessage(state.clockHours, actor.name + " proposed a formal alliance to " + target.name + "."));
+  return request;
+}
+
+export function respondAllianceRequest(state, requestId, accept, actorId = HUMAN_PLAYER_ID) {
+  const request = (state.allianceRequests || []).find((entry) => entry.id === requestId && entry.toId === actorId);
+  if (!request) {
+    showToast("Alliance request is no longer available.");
+    return null;
+  }
+  state.allianceRequests = state.allianceRequests.filter((entry) => entry.id !== requestId);
+  if (accept) {
+    setSymmetricRelation(state, request.fromId, request.toId, "alliance");
+  } else {
+    adjustTrust(state, request.fromId, request.toId, -0.03);
+    state.messages.unshift(makeMessage(state.clockHours, getPlayer(state, actorId).name + " declined an alliance proposal from " + getPlayer(state, request.fromId).name + "."));
+  }
+  return request;
 }
 
 export function aiAcceptsRelation(state, aiId, relation) {
@@ -354,48 +512,167 @@ export function aiAcceptsRelation(state, aiId, relation) {
   return true;
 }
 
-export function giftCredits(state, targetId) {
-  const human = getPlayer(state, HUMAN_PLAYER_ID);
-  if (human.credits < 25) {
-    showToast("Not enough credits to send a gift.");
-    return;
-  }
-  human.credits -= 25;
-  getPlayer(state, targetId).credits += 25;
-  adjustTrust(state, HUMAN_PLAYER_ID, targetId, 0.12);
-  state.messages.unshift(makeMessage(state.clockHours, "You transferred 25 credits to " + getPlayer(state, targetId).name + "."));
-}
-
-export function shareTech(state, targetId) {
+export function giftCredits(state, targetId, amount) {
   const human = getPlayer(state, HUMAN_PLAYER_ID);
   const other = getPlayer(state, targetId);
+  const value = sanitizeWholeNumber(amount);
+  if (value <= 0) {
+    showToast("Gift amount must be above zero.");
+    return;
+  }
+  if (!canTradeWithPlayer(state, HUMAN_PLAYER_ID, targetId)) {
+    showToast("Trade scanning rules prevent that transfer right now.");
+    return;
+  }
+  if (human.credits < value) {
+    showToast("Not enough credits to send that gift.");
+    return;
+  }
+  human.credits -= value;
+  other.credits += value;
+  adjustTrust(state, HUMAN_PLAYER_ID, targetId, Math.min(0.22, 0.04 + value / 500));
+  state.messages.unshift(makeMessage(state.clockHours, "You transferred " + value + " credits to " + other.name + "."));
+}
+
+export function shareTech(state, targetId, techId) {
+  const human = getPlayer(state, HUMAN_PLAYER_ID);
+  const other = getPlayer(state, targetId);
+  const selectedTech = techId || human.researchFocus;
   if (human.relations[targetId] !== "alliance") {
     showToast("Only allies will accept direct tech sharing.");
     return;
   }
-  const focus = human.researchFocus;
-  if (human.tech[focus] <= other.tech[focus]) {
-    showToast("Your ally already matches your " + titleCase(focus) + " level.");
+  if (!canTradeWithPlayer(state, HUMAN_PLAYER_ID, targetId)) {
+    showToast("Trade scanning rules prevent that exchange right now.");
     return;
   }
-  if (human.credits < 20) {
-    showToast("You need 20 credits to coordinate the exchange.");
+  if (!selectedTech) {
+    showToast("Choose a technology to share.");
     return;
   }
-  human.credits -= 20;
-  other.tech[focus] += 1;
+  if (human.tech[selectedTech] <= other.tech[selectedTech]) {
+    showToast("Your ally already matches your " + titleCase(selectedTech) + " level.");
+    return;
+  }
+  const cost = techShareCost(state, HUMAN_PLAYER_ID, targetId, selectedTech);
+  if (human.credits < cost) {
+    showToast("You need " + cost + " credits to coordinate the exchange.");
+    return;
+  }
+  human.credits -= cost;
+  other.tech[selectedTech] += 1;
   adjustTrust(state, HUMAN_PLAYER_ID, targetId, 0.18);
-  state.messages.unshift(makeMessage(state.clockHours, "You shared " + titleCase(focus) + " research with " + other.name + "."));
+  state.messages.unshift(makeMessage(state.clockHours, "You shared " + titleCase(selectedTech) + " research with " + other.name + " for " + cost + " credits."));
+}
+
+export function createMailThread(state, participantIds, subject, body, actorId = HUMAN_PLAYER_ID) {
+  const participants = [];
+  const seen = {};
+  (participantIds || []).forEach((participantId) => {
+    const normalized = sanitizeWholeNumber(participantId);
+    if (normalized === actorId || seen[normalized] || !getPlayer(state, normalized)) {
+      return;
+    }
+    seen[normalized] = true;
+    participants.push(normalized);
+  });
+  const subjectValue = String(subject || "").trim().slice(0, 72) || "Open channel";
+  const bodyValue = String(body || "").trim().slice(0, 600);
+  if (!participants.length) {
+    showToast("Choose at least one other empire for the thread.");
+    return null;
+  }
+  if (!bodyValue) {
+    showToast("Mail body cannot be empty.");
+    return null;
+  }
+  const thread = {
+    id: state.nextMailThreadId || 1,
+    participantIds: [actorId].concat(participants),
+    subject: subjectValue,
+    createdHour: state.clockHours,
+    updatedHour: state.clockHours,
+    messages: [{
+      id: state.nextMailMessageId || 1,
+      authorId: actorId,
+      hour: state.clockHours,
+      text: bodyValue
+    }]
+  };
+  state.nextMailThreadId = thread.id + 1;
+  state.nextMailMessageId = thread.messages[0].id + 1;
+  state.mailThreads = state.mailThreads || [];
+  state.mailThreads.unshift(thread);
+  return thread;
+}
+
+export function replyMailThread(state, threadId, body, actorId = HUMAN_PLAYER_ID) {
+  const thread = getMailThread(state, threadId);
+  const bodyValue = String(body || "").trim().slice(0, 600);
+  if (!thread || !thread.participantIds.includes(actorId)) {
+    showToast("Mail thread is unavailable.");
+    return null;
+  }
+  if (!bodyValue) {
+    showToast("Mail body cannot be empty.");
+    return null;
+  }
+  const message = {
+    id: state.nextMailMessageId || 1,
+    authorId: actorId,
+    hour: state.clockHours,
+    text: bodyValue
+  };
+  state.nextMailMessageId = message.id + 1;
+  thread.messages.push(message);
+  if (thread.messages.length > 80) {
+    thread.messages.splice(0, thread.messages.length - 80);
+  }
+  thread.updatedHour = state.clockHours;
+  state.mailThreads.sort((first, second) => (second.updatedHour || 0) - (first.updatedHour || 0) || second.id - first.id);
+  return message;
+}
+
+export function postBulletin(state, text, actorId = HUMAN_PLAYER_ID) {
+  const body = String(text || "").trim().slice(0, 280);
+  if (!body) {
+    showToast("Bulletin post cannot be empty.");
+    return null;
+  }
+  pushBulletin(state, body, actorId, "player");
+  return body;
 }
 
 export function setSymmetricRelation(state, firstId, secondId, relation) {
-  state.players[firstId].relations[secondId] = relation;
-  state.players[secondId].relations[firstId] = relation;
+  const settings = getStateSettings(state);
+  const firstPlayer = state.players[firstId];
+  const secondPlayer = state.players[secondId];
+  const previousRelation = firstPlayer.relations[secondId] || "neutral";
+  firstPlayer.relations[secondId] = relation;
+  secondPlayer.relations[firstId] = relation;
+  clearAllianceRequestsBetween(state, firstId, secondId);
+  if (relation === "alliance") {
+    grantDefaultAllianceScanSharing(state, firstId, secondId);
+  }
+  if (relation === "war") {
+    clearScanSharingBetween(state, firstId, secondId);
+  }
+  let summary;
+  if (relation === "war" && previousRelation === "alliance" && settings.allianceBreakDelayHours > 0) {
+    const warHour = state.clockHours + settings.allianceBreakDelayHours;
+    firstPlayer.hostilityUntil[secondId] = warHour;
+    secondPlayer.hostilityUntil[firstId] = warHour;
+    summary = firstPlayer.name + " and " + secondPlayer.name + " declared war. Hostilities begin in " + settings.allianceBreakDelayHours + "h.";
+  } else {
+    delete firstPlayer.hostilityUntil[secondId];
+    delete secondPlayer.hostilityUntil[firstId];
+    summary = firstPlayer.name + " and " + secondPlayer.name + " are now in " + RELATIONS[relation].name.toLowerCase() + ".";
+  }
   adjustTrust(state, firstId, secondId, relation === "alliance" ? 0.1 : relation === "war" ? -0.1 : 0.04);
-  state.messages.unshift(makeMessage(
-    state.clockHours,
-    state.players[firstId].name + " and " + state.players[secondId].name + " are now in " + RELATIONS[relation].name.toLowerCase() + "."
-  ));
+  state.messages.unshift(makeMessage(state.clockHours, summary));
+  if (relation === "war") {
+    pushBulletin(state, summary, null, "news");
+  }
 }
 
 export function adjustTrust(state, firstId, secondId, delta) {

@@ -23,8 +23,13 @@ import {
   dockedCarriersAtStar,
   effectiveNaturalResources,
   getCarrier,
+  getIncomingAllianceRequests,
+  getMailThread,
+  getMailThreadsForPlayer,
+  getOutgoingAllianceRequests,
   getPlayer,
   getRouteOrderDraft,
+  getScanSharingConfig,
   getStar,
   getWaypointOrder,
   getWaypointStarId,
@@ -588,6 +593,35 @@ function renderTechTab() {
 }
 
 function renderDiplomacyTab() {
+  const subtabs = [
+    { id: "relations", label: "Relations" },
+    { id: "mail", label: "Mail" },
+    { id: "bulletin", label: "Bulletin" }
+  ];
+  const activeSubtab = app.ui.diplomacySubtab || "relations";
+  let body = "";
+  if (activeSubtab === "mail") {
+    body = renderDiplomacyMail();
+  } else if (activeSubtab === "bulletin") {
+    body = renderDiplomacyBulletin();
+  } else {
+    body = renderDiplomacyRelations();
+  }
+  app.dom.tabContent.innerHTML = [
+    '<div class="selection-card compact-card diplomacy-shell-card">' +
+      '<div class="panel-heading compact-inline-heading"><span>Diplomatic Exchange</span><span class="selection-meta">Private mail, alliance offers, scanner sharing, gifts, and public broadcasts.</span></div>' +
+      '<div class="tab-substrip">' + subtabs.map((tab) => {
+        return '<button class="micro-btn' + (tab.id === activeSubtab ? ' active' : '') + '" data-action="set-diplomacy-subtab" data-tab="' + tab.id + '">' + escapeHtml(tab.label) + '</button>';
+      }).join("") + '</div>' +
+    '</div>',
+    body
+  ].join("");
+}
+
+function renderDiplomacyRelations() {
+  const human = getPlayer(app.state, HUMAN_PLAYER_ID);
+  const incoming = getIncomingAllianceRequests(app.state, HUMAN_PLAYER_ID);
+  const outgoing = getOutgoingAllianceRequests(app.state, HUMAN_PLAYER_ID);
   const cards = [];
   const settings = app.state.config && app.state.config.settings ? app.state.config.settings : null;
   for (let index = 0; index < app.state.players.length; index += 1) {
@@ -595,26 +629,144 @@ function renderDiplomacyTab() {
       continue;
     }
     const other = getPlayer(app.state, index);
-    const human = getPlayer(app.state, HUMAN_PLAYER_ID);
     const relationKey = human.relations[index];
     const relation = RELATIONS[relationKey];
     const tradeOpen = canTradeWithPlayer(app.state, HUMAN_PLAYER_ID, index);
     const allianceEnabled = !settings || settings.formalAlliances !== false;
     const ceasefire = hostilityNoticeRemaining(app.state, HUMAN_PLAYER_ID, index);
+    const incomingRequest = incoming.find((request) => request.fromId === index);
+    const outgoingRequest = outgoing.find((request) => request.toId === index);
+    const giftDraft = app.ui.diplomacyGiftDrafts[String(index)] || "25";
+    const availableTechs = TECHS.filter((tech) => human.tech[tech.id] > other.tech[tech.id] && isTechEnabled(app.state, tech.id));
+    const selectedTech = app.ui.diplomacyTechDrafts[String(index)] || human.researchFocus || (availableTechs[0] ? availableTechs[0].id : "weapons");
+    const scanConfig = getScanSharingConfig(app.state, HUMAN_PLAYER_ID, index);
+    const ownedStars = ownedStarsFor(app.state, HUMAN_PLAYER_ID).slice().sort((first, second) => first.name.localeCompare(second.name));
+    const selectedStars = scanConfig.mode === "all" ? ownedStars.map((star) => star.id) : scanConfig.starIds;
     const meta = 'Power ' + computePower(app.state, index) + ' - Trust ' + Math.round(human.trust[index] * 100) + '%' + (ceasefire > 0 ? ' - Hostilities in ' + ceasefire + 'h' : '');
+    const allianceButton = incomingRequest
+      ? actionButton("respond-alliance-request", "Accept Alliance", { id: incomingRequest.id, accept: true }, true) + actionButton("respond-alliance-request", "Decline", { id: incomingRequest.id, accept: false }, true)
+      : outgoingRequest
+        ? '<span class="pill-tag">Alliance request pending</span>'
+        : actionButton("request-alliance", relationKey === "alliance" ? "Allied" : "Request Alliance", { id: index }, allianceEnabled && relationKey !== "alliance");
     cards.push(
-      '<div class="diplomacy-card compact-card"><strong>' + escapeHtml(other.name) + '</strong>' +
-      '<div class="diplomacy-meta">' + escapeHtml(meta) + '</div>' +
-      '<div class="diplomacy-actions"><span class="relation-pill" style="border-color:' + relation.color + '; color:' + relation.color + '">' + relation.name + '</span>' +
-      actionButton("set-relation", "War", { id: index, relation: "war" }, relationKey !== "war") +
-      actionButton("set-relation", "Truce", { id: index, relation: "truce" }, relationKey !== "truce") +
-      actionButton("set-relation", "Alliance", { id: index, relation: "alliance" }, allianceEnabled && relationKey !== "alliance") +
-      actionButton("send-credits", tradeOpen ? "Gift 25" : "Gift Locked", { id: index }, tradeOpen) +
-      actionButton("share-tech", relationKey === "alliance" ? "Share Tech " + techShareCost(app.state, HUMAN_PLAYER_ID, index) : "Share Tech", { id: index }, relationKey === "alliance" && tradeOpen) +
-      '</div></div>'
+      '<div class="diplomacy-card compact-card diplomacy-detail-card">' +
+        '<div class="diplomacy-header-row"><div><strong>' + escapeHtml(other.name) + '</strong><div class="diplomacy-meta">' + escapeHtml(meta) + '</div></div><span class="relation-pill" style="border-color:' + relation.color + '; color:' + relation.color + '">' + relation.name + '</span></div>' +
+        '<div class="diplomacy-actions compact-diplomacy-actions">' +
+          actionButton("set-relation", "War", { id: index, relation: "war" }, relationKey !== "war") +
+          actionButton("set-relation", "Truce", { id: index, relation: "truce" }, relationKey !== "truce") +
+          allianceButton +
+        '</div>' +
+        '<div class="diplomacy-split-grid">' +
+          '<div class="diplomacy-tool-block">' +
+            '<strong class="small-section-title">Send Gift</strong>' +
+            '<div class="inline-form-row">' +
+              '<input class="field-input compact-field-input" data-field="diplomacy-gift-amount" data-id="' + index + '" id="diplomacyGift-' + index + '" type="text" inputmode="numeric" pattern="[0-9]*" value="' + escapeHtml(giftDraft) + '">' +
+              actionButton("send-credits", tradeOpen ? "Send" : "Locked", { id: index }, tradeOpen) +
+            '</div>' +
+          '</div>' +
+          '<div class="diplomacy-tool-block">' +
+            '<strong class="small-section-title">Share Tech</strong>' +
+            '<div class="inline-form-row">' +
+              '<select class="field-input compact-field-input" data-field="diplomacy-tech" data-id="' + index + '" id="diplomacyTech-' + index + '">' + TECHS.map((tech) => {
+                const shareable = human.tech[tech.id] > other.tech[tech.id] && isTechEnabled(app.state, tech.id);
+                return '<option value="' + tech.id + '"' + (selectedTech === tech.id ? ' selected' : '') + (shareable ? '' : ' disabled') + '>' + escapeHtml(tech.name + ' L' + human.tech[tech.id] + ' -> ' + other.tech[tech.id]) + '</option>';
+              }).join("") + '</select>' +
+              actionButton("share-tech", relationKey === "alliance" && tradeOpen && availableTechs.length ? 'Share ' + techShareCost(app.state, HUMAN_PLAYER_ID, index, selectedTech) : 'Locked', { id: index, tech: selectedTech }, relationKey === "alliance" && tradeOpen && availableTechs.length > 0) +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="diplomacy-scan-block">' +
+          '<div class="diplomacy-header-row"><strong class="small-section-title">Shared Scanners</strong><span class="selection-meta">' + escapeHtml(scanConfig.mode === 'all' ? 'All owned stars' : (selectedStars.length + ' selected')) + '</span></div>' +
+          '<div class="diplomacy-actions compact-diplomacy-actions">' +
+            actionButton("set-scan-sharing-all", "Share All", { id: index }, ownedStars.length > 0) +
+            actionButton("clear-scan-sharing", "Clear", { id: index }, true) +
+          '</div>' +
+          '<div class="scan-chip-grid">' + (ownedStars.length ? ownedStars.map((star) => {
+            const active = scanConfig.mode === 'all' || selectedStars.includes(star.id);
+            return '<button class="scan-chip' + (active ? ' active' : '') + '" data-action="toggle-scan-sharing-star" data-id="' + index + '" data-star-id="' + star.id + '">' + escapeHtml(star.name) + '</button>';
+          }).join("") : '<div class="selection-meta">No owned stars available.</div>') + '</div>' +
+        '</div>' +
+      '</div>'
     );
   }
-  app.dom.tabContent.innerHTML = cards.join("");
+  return cards.join("");
+}
+
+function renderDiplomacyMail() {
+  const threads = getMailThreadsForPlayer(app.state, HUMAN_PLAYER_ID);
+  const selectedThreadId = getMailThread(app.state, app.ui.diplomacySelectedThreadId) ? app.ui.diplomacySelectedThreadId : (threads[0] ? threads[0].id : null);
+  app.ui.diplomacySelectedThreadId = selectedThreadId;
+  const selectedThread = selectedThreadId !== null ? getMailThread(app.state, selectedThreadId) : null;
+  const players = app.state.players.filter((player) => player.id !== HUMAN_PLAYER_ID && !player.defeated);
+  const selectedPlayerNames = players.filter((player) => app.ui.diplomacyComposeParticipants[String(player.id)]).map((player) => player.name);
+  const recipientSummary = selectedPlayerNames.length ? (selectedPlayerNames.length > 2 ? (selectedPlayerNames.slice(0, 2).join(', ') + ' +' + (selectedPlayerNames.length - 2) + ' more') : selectedPlayerNames.join(', ')) : 'Choose recipients';
+
+  return [
+    '<div class="mail-layout">' +
+      '<div class="selection-card compact-card mail-thread-card">' +
+        '<strong class="selection-title">Threads</strong>' +
+        '<div class="mail-thread-list scroll-list">' + (threads.length ? threads.map((thread) => {
+          const otherNames = thread.participantIds.filter((participantId) => participantId !== HUMAN_PLAYER_ID).map((participantId) => getPlayer(app.state, participantId).name).join(', ');
+          const lastMessage = thread.messages.length ? thread.messages[thread.messages.length - 1].text : '';
+          return '<button class="list-btn compact-list-btn mail-thread-btn' + (thread.id === selectedThreadId ? ' active' : '') + '" data-action="select-mail-thread" data-id="' + thread.id + '"><strong>' + escapeHtml(thread.subject) + '</strong><span class="meta">' + escapeHtml(otherNames || 'Solo channel') + ' - ' + escapeHtml(lastMessage.slice(0, 52) || 'No messages yet') + '</span></button>';
+        }).join('') : '<div class="selection-meta">No private threads yet.</div>') + '</div>' +
+      '</div>' +
+      '<div class="selection-card compact-card mail-conversation-card">' +
+        (selectedThread ? renderMailConversation(selectedThread) : '<strong class="selection-title">Conversation</strong><div class="selection-meta">Select or create a thread to start writing.</div>') +
+      '</div>' +
+    '</div>',
+    '<div class="selection-card compact-card">' +
+      '<strong class="selection-title">Start New Thread</strong>' +
+      '<div class="selection-meta">Choose one or more empires, add a subject if you like, and open a private channel.</div>' +
+      '<details class="mail-recipient-dropdown">' +
+        '<summary class="mail-recipient-summary"><span class="small-print">Recipients</span><strong>' + escapeHtml(recipientSummary) + '</strong></summary>' +
+        '<div class="mail-recipient-menu">' + players.map((player) => {
+          const active = !!app.ui.diplomacyComposeParticipants[String(player.id)];
+          return '<label class="mail-recipient-option"><input type="checkbox" data-field="diplomacy-mail-participant" value="' + player.id + '"' + (active ? ' checked' : '') + '><span>' + escapeHtml(player.name) + '</span></label>';
+        }).join('') + '</div>' +
+      '</details>' +
+      '<div class="route-order-grid compact-form-grid">' +
+        '<label class="field-stack grid-span-full"><span class="small-print">Subject</span><input class="field-input" data-field="diplomacy-mail-subject" id="diplomacyMailSubject" type="text" maxlength="72" value="' + escapeHtml(app.ui.diplomacyComposeSubject || '') + '"></label>' +
+        '<label class="field-stack grid-span-full"><span class="small-print">Opening message</span><textarea class="field-input diplomacy-textarea" data-field="diplomacy-mail-body" id="diplomacyMailBody">' + escapeHtml(app.ui.diplomacyComposeBody || '') + '</textarea></label>' +
+      '</div>' +
+      '<div class="diplomacy-actions compact-diplomacy-actions">' + actionButton("create-mail-thread", "Open Thread", {}, true) + '</div>' +
+    '</div>'
+  ].join('');
+}
+
+function renderMailConversation(thread) {
+  const participants = thread.participantIds.map((participantId) => getPlayer(app.state, participantId).name).join(', ');
+  const replyDraft = app.ui.diplomacyReplyDrafts[String(thread.id)] || '';
+  return '<strong class="selection-title">' + escapeHtml(thread.subject) + '</strong>' +
+    '<div class="selection-meta">Participants: ' + escapeHtml(participants) + '</div>' +
+    '<div class="mail-message-list scroll-list">' + thread.messages.map((message) => {
+      const author = getPlayer(app.state, message.authorId);
+      return '<div class="mail-message-card"><div class="diplomacy-header-row"><strong>' + escapeHtml(author ? author.name : 'Unknown') + '</strong><span class="selection-meta">' + escapeHtml(formatClock(message.hour)) + '</span></div><div>' + escapeHtml(message.text) + '</div></div>';
+    }).join('') + '</div>' +
+    '<div class="route-order-grid compact-form-grid">' +
+      '<label class="field-stack grid-span-full"><span class="small-print">Reply</span><textarea class="field-input diplomacy-textarea" data-field="diplomacy-reply-body" data-id="' + thread.id + '" id="diplomacyReply-' + thread.id + '">' + escapeHtml(replyDraft) + '</textarea></label>' +
+    '</div>' +
+    '<div class="diplomacy-actions compact-diplomacy-actions">' + actionButton("reply-mail-thread", "Send Reply", { id: thread.id }, true) + '</div>';
+}
+
+function renderDiplomacyBulletin() {
+  return [
+    '<div class="selection-card compact-card">' +
+      '<strong class="selection-title">Galactic Bulletin</strong>' +
+      '<div class="selection-meta">Broadcast a public message to every empire. System news also appears here, but alliances stay off the record.</div>' +
+      '<div class="route-order-grid compact-form-grid">' +
+        '<label class="field-stack grid-span-full"><span class="small-print">Broadcast</span><textarea class="field-input diplomacy-textarea" data-field="diplomacy-bulletin-text" id="diplomacyBulletinText">' + escapeHtml(app.ui.diplomacyBulletinDraft || '') + '</textarea></label>' +
+      '</div>' +
+      '<div class="diplomacy-actions compact-diplomacy-actions">' + actionButton("post-bulletin", "Post Bulletin", {}, true) + '</div>' +
+    '</div>',
+    '<div class="selection-card compact-card">' +
+      '<strong class="selection-title">News Feed</strong>' +
+      '<div class="bulletin-list scroll-list">' + (app.state.bulletins && app.state.bulletins.length ? app.state.bulletins.map((entry) => {
+        const author = entry.authorId === null || entry.authorId === undefined ? null : getPlayer(app.state, entry.authorId);
+        return '<div class="bulletin-entry"><div class="diplomacy-header-row"><strong>' + escapeHtml(author ? author.name : 'Galactic News') + '</strong><span class="selection-meta">' + escapeHtml(formatClock(entry.hour)) + ' - ' + escapeHtml(entry.category === 'player' ? 'Broadcast' : 'News') + '</span></div><div>' + escapeHtml(entry.text) + '</div></div>';
+      }).join('') : '<div class="selection-meta">No bulletins yet.</div>') + '</div>' +
+    '</div>'
+  ].join('');
 }
 
 function renderIntelTab() {
