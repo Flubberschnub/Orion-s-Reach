@@ -275,6 +275,15 @@ function drawCarriers(ctx, camera) {
     }
     ctx.restore();
 
+    if (visible && carrier.transit) {
+      ctx.save();
+      ctx.fillStyle = "rgba(238, 247, 255, 0.94)";
+      ctx.font = "12px 'Segoe UI'";
+      ctx.textAlign = "left";
+      ctx.fillText(String(carrier.ships), projected.x + size + 6, projected.y - size - 2);
+      ctx.restore();
+    }
+
     if (visible) {
       app.ui.hitTargets.push({ type: "carrier", id: carrier.id, x: projected.x, y: projected.y, radius: size + 8, depth: projected.depth });
     }

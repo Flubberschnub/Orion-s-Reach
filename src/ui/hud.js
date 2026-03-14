@@ -24,6 +24,7 @@ import {
   getWaypointOrder,
   getWaypointStarId,
   hyperspaceRange,
+  naturalResourcesValue,
   ownedStarsFor,
   researchCost,
   scanningRange,
@@ -51,8 +52,7 @@ export function renderHud() {
   const focusSnapshot = captureFocusedField();
   const state = app.state;
   const human = getPlayer(state, HUMAN_PLAYER_ID);
-  const freezeSelection = !app.ui.forceSelectionRender && shouldFreezeSelectionRender(focusSnapshot);
-  const freezeTabs = shouldFreezeTabRender(focusSnapshot);
+  const freezePanels = !app.ui.forceSelectionRender && shouldFreezePanelRenders(focusSnapshot);
 
   app.dom.clockLabel.textContent = formatClock(state.clockHours);
   app.dom.creditsLabel.textContent = String(human.credits);
@@ -61,12 +61,12 @@ export function renderHud() {
 
   renderChromeLayout();
   updateSpeedButtons();
-  renderEmpireSummary();
-  renderOwnedLists();
-  if (!freezeSelection) {
+  if (!freezePanels) {
+    renderEmpireSummary();
+    renderOwnedLists();
     renderSelection();
+    renderTabs();
   }
-  renderTabs(freezeTabs);
 
   app.dom.waypointBanner.classList.toggle("hidden", app.ui.routeModeCarrierId === null);
   app.dom.helpOverlay.classList.toggle("hidden", !app.ui.overlayHelpOpen);
@@ -130,6 +130,9 @@ function restoreFocusedField(snapshot) {
   if (!field) {
     return;
   }
+  if (document.activeElement === field) {
+    return;
+  }
   if (document.activeElement !== field && snapshot.value !== undefined) {
     field.value = snapshot.value;
   }
@@ -156,6 +159,10 @@ function shouldFreezeSelectionRender(snapshot) {
     return false;
   }
   return !!document.getElementById(snapshot.id);
+}
+
+function shouldFreezePanelRenders(snapshot) {
+  return shouldFreezeSelectionRender(snapshot) || shouldFreezeTabRender(snapshot);
 }
 
 function selectionStateKey(selection) {
@@ -240,7 +247,6 @@ function renderStarSelection(star) {
       actionButton("build-carrier", "New Carrier " + carrierCost(), { id: star.id }, true)
     ].join("")
     : "";
-  const batchBudget = escapeHtml(getBatchUpgradeBudgetValue(star.id));
 
   return [
     '<div class="selection-card">',
@@ -249,45 +255,19 @@ function renderStarSelection(star) {
     '<div class="metrics-grid">',
     metricBlock("Ships", totalDefendingShipsAtStar(app.state, star)),
     metricBlock("Owner", owner ? owner.name.split(" ")[0] : "Neutral"),
-    metricBlock("Natural", star.naturalResources),
-    metricBlock("Resources", effectiveNaturalResources(star, resourcePlayer)),
+    metricBlock("Natural State", naturalResourcesValue(star)),
+    metricBlock("Effective Resources", effectiveNaturalResources(star, resourcePlayer)),
     metricBlock("Economy", star.economy),
     metricBlock("Industry", star.industry),
     metricBlock("Science", star.science),
     metricBlock("Conflict", describeStarConflict(app.state, star)),
     '</div>',
     canManage ? '<div class="action-grid">' + actions + '</div>' : '',
-    canManage ? renderBatchUpgradePanel(star, human, batchBudget) : '',
     dockedCarriers.length ? '<div class="mini-list"><span class="small-print">Docked carriers</span>' + dockedCarriers.map((carrier) => {
       return '<button class="list-btn" data-action="select-carrier" data-id="' + carrier.id + '"><strong>' + escapeHtml(carrier.name) + '</strong><span class="meta">' + carrier.ships + ' ships</span></button>';
     }).join("") + '</div>' : '<div class="selection-meta">No carriers docked here.</div>',
     '</div>'
   ].join("");
-}
-
-function renderBatchUpgradePanel(star, human, budgetValue) {
-  return [
-    '<div class="selection-card">',
-    '<strong class="selection-title">Batch Infrastructure</strong>',
-    '<div class="selection-meta">Enter a credit budget, then buy the cheapest available points for one infrastructure type until the next point exceeds the remaining budget.</div>',
-    '<div class="route-order-grid">',
-    '<label class="field-stack grid-span-full"><span class="small-print">Spend up to</span><input class="field-input" data-field="batch-upgrade-budget" data-id="' + star.id + '" id="batchUpgradeBudget-' + star.id + '" type="number" min="0" step="1" value="' + budgetValue + '"></label>',
-    '<div class="selection-meta grid-span-full">Current next costs: Economy ' + upgradeCost(star, "economy", human) + ' | Industry ' + upgradeCost(star, "industry", human) + ' | Science ' + upgradeCost(star, "science", human) + '.</div>',
-    '</div>',
-    '<div class="action-grid">',
-    actionButton("batch-upgrade-star", "Batch Economy", { id: star.id, field: "economy" }, true),
-    actionButton("batch-upgrade-star", "Batch Industry", { id: star.id, field: "industry" }, true),
-    actionButton("batch-upgrade-star", "Batch Science", { id: star.id, field: "science" }, true),
-    '</div>',
-    '</div>'
-  ].join("");
-}
-
-function getBatchUpgradeBudgetValue(starId) {
-  if (Object.prototype.hasOwnProperty.call(app.ui.batchUpgradeBudgets, starId)) {
-    return app.ui.batchUpgradeBudgets[starId];
-  }
-  return "100";
 }
 
 function renderCarrierSelection(carrier) {
@@ -425,14 +405,10 @@ function renderEmpireStatsCard(player) {
   ].join("");
 }
 
-function renderTabs(freezeContent) {
+function renderTabs() {
   const buttons = app.dom.tabStrip.querySelectorAll(".tab-btn");
   for (let index = 0; index < buttons.length; index += 1) {
     buttons[index].classList.toggle("active", buttons[index].dataset.tab === app.ui.activeTab);
-  }
-
-  if (freezeContent) {
-    return;
   }
 
   if (app.ui.activeTab === "overview") {
@@ -459,6 +435,7 @@ function renderOverviewTab() {
       intelCard("Scan", scanningRange(human)) +
       intelCard("Research", describeResearchPlan(human)) +
     '</div>',
+    renderEmpireBatchUpgradePanel(human),
     '<div class="selection-card"><strong class="selection-title">Situation</strong><div class="selection-meta">You control ' + humanStats.stars + ' stars with ' + humanStats.ships + ' ships total. Ships now build continuously every hour, banking lands on the 24-hour cycle, and fast expansion still wins openings.</div></div>',
     '<div class="selection-card"><strong class="selection-title">Recent Orders</strong>' +
       app.state.messages.slice(0, 4).map((entry) => {
@@ -466,6 +443,37 @@ function renderOverviewTab() {
       }).join("") +
     '</div>'
   ].join("");
+}
+
+function renderEmpireBatchUpgradePanel(human) {
+  const budgetValue = escapeHtml(app.ui.empireBatchUpgradeBudget || "100");
+  return [
+    '<div class="selection-card">',
+    '<strong class="selection-title">Empire Infrastructure</strong>',
+    '<div class="selection-meta">Enter a credit budget, then buy the cheapest available points across all owned stars for the infrastructure type you choose.</div>',
+    '<div class="route-order-grid">',
+    '<label class="field-stack grid-span-full"><span class="small-print">Spend up to</span><input class="field-input" data-field="empire-batch-upgrade-budget" id="empireBatchUpgradeBudget" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="' + budgetValue + '"></label>',
+    '<div class="selection-meta grid-span-full">Current cheapest: Economy ' + cheapestEmpireUpgradeCost(human, "economy") + ' | Industry ' + cheapestEmpireUpgradeCost(human, "industry") + ' | Science ' + cheapestEmpireUpgradeCost(human, "science") + '.</div>',
+    '</div>',
+    '<div class="action-grid">',
+    actionButton("batch-upgrade-empire", "Batch Economy", { field: "economy" }, true),
+    actionButton("batch-upgrade-empire", "Batch Industry", { field: "industry" }, true),
+    actionButton("batch-upgrade-empire", "Batch Science", { field: "science" }, true),
+    '</div>',
+    '</div>'
+  ].join("");
+}
+
+function cheapestEmpireUpgradeCost(human, field) {
+  const stars = ownedStarsFor(app.state, HUMAN_PLAYER_ID);
+  let bestCost = Infinity;
+  for (let index = 0; index < stars.length; index += 1) {
+    const cost = upgradeCost(stars[index], field, human);
+    if (cost < bestCost) {
+      bestCost = cost;
+    }
+  }
+  return isFinite(bestCost) ? String(bestCost) : 'n/a';
 }
 
 function renderTechTab() {
@@ -585,3 +593,7 @@ function actionButton(action, label, data, enabled) {
   }).join(' ');
   return '<button class="action-btn' + (enabled ? ' primary' : '') + '" data-action="' + action + '" ' + attrs + (enabled ? '' : ' disabled') + '>' + escapeHtml(label) + '</button>';
 }
+
+
+
+

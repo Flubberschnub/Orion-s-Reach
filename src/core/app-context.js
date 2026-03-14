@@ -11,7 +11,7 @@ export const app = {
     dirty: true,
     forceSelectionRender: false,
     routeOrderDrafts: {},
-    batchUpgradeBudgets: {},
+    empireBatchUpgradeBudget: "100",
     layout: {
       leftCollapsed: false,
       rightCollapsed: false,

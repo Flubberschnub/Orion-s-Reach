@@ -118,7 +118,8 @@ function generateStars(rng) {
       gate: false,
       homeworld: false,
       invaderOwnerId: null,
-      invaderShips: 0
+      invaderShips: 0,
+      naturalResources: generateNaturalResources(rng)
     });
   }
   return stars;
@@ -276,6 +277,7 @@ export function normalizeGameState(state) {
 
   state.stars.forEach((star) => {
     star.shipProgress = sanitizeResearchProgress(star.shipProgress);
+    star.naturalResources = sanitizeNaturalResources(star.naturalResources, state.seed, star);
   });
 
   state.carriers.forEach((carrier) => {
@@ -320,6 +322,21 @@ function computeVisibility(state, playerId) {
     for (let starIndex = 0; starIndex < state.stars.length; starIndex += 1) {
       if (distanceToPoint(state.stars[starIndex], point) <= range) {
         visible[state.stars[starIndex].id] = true;
+      }
+    }
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let linkIndex = 0; linkIndex < state.wormholes.length; linkIndex += 1) {
+      const link = state.wormholes[linkIndex];
+      if (visible[link.a] && !visible[link.b]) {
+        visible[link.b] = true;
+        changed = true;
+      } else if (visible[link.b] && !visible[link.a]) {
+        visible[link.a] = true;
+        changed = true;
       }
     }
   }
@@ -634,10 +651,13 @@ export function isCarrierVisible(state, carrier) {
   return !!state.visibility[carrier.dockedStarId];
 }
 
+export function naturalResourcesValue(star) {
+  return sanitizeNaturalResources(star && star.naturalResources, 0, star);
+}
+
 export function effectiveNaturalResources(star, player) {
-  const naturalResources = sanitizeNaturalResources(star && star.naturalResources, 0, star);
   const terraformingLevel = player && player.tech ? Math.max(0, player.tech.terraforming) : 0;
-  return terraformingLevel * 5 + naturalResources;
+  return terraformingLevel * 5 + naturalResourcesValue(star);
 }
 
 function resourceCostMultiplier(star, player) {

@@ -8,6 +8,7 @@ import {
   getCarrier,
   getPlayer,
   getRouteOrderDraft,
+  ownedStarsFor,
   getStar,
   getWaypointOrder,
   getWaypointStarId,
@@ -36,11 +37,11 @@ export function upgradeSelectedStar(state, starId, field) {
   state.messages.unshift(makeMessage(state.clockHours, star.name + " upgraded " + titleCase(field) + " to " + star[field] + "."));
 }
 
-export function batchUpgradeSelectedStar(state, starId, field, budget) {
-  const star = getStar(state, starId);
+export function batchUpgradeEmpire(state, field, budget) {
   const human = getPlayer(state, HUMAN_PLAYER_ID);
-  if (!star || !canUpgradeStar(human, star, field)) {
-    showToast("You can only upgrade stars you own.");
+  const stars = ownedStarsFor(state, HUMAN_PLAYER_ID);
+  if (!stars.length) {
+    showToast("You do not control any stars.");
     return;
   }
 
@@ -52,15 +53,31 @@ export function batchUpgradeSelectedStar(state, starId, field, budget) {
 
   let spent = 0;
   let purchased = 0;
+  const touchedStars = {};
   while (true) {
-    const cost = upgradeCost(star, field, human);
-    if (spent + cost > spendCap || human.credits < cost) {
+    let bestStar = null;
+    let bestCost = Infinity;
+    for (let index = 0; index < stars.length; index += 1) {
+      const star = stars[index];
+      if (!canUpgradeStar(human, star, field)) {
+        continue;
+      }
+      const cost = upgradeCost(star, field, human);
+      if (bestStar === null || cost < bestCost || (cost === bestCost && star.name.localeCompare(bestStar.name) < 0)) {
+        bestStar = star;
+        bestCost = cost;
+      }
+    }
+
+    if (!bestStar || spent + bestCost > spendCap || human.credits < bestCost) {
       break;
     }
-    human.credits -= cost;
-    spent += cost;
+
+    human.credits -= bestCost;
+    spent += bestCost;
     purchased += 1;
-    star[field] += 1;
+    bestStar[field] += 1;
+    touchedStars[bestStar.id] = true;
   }
 
   if (purchased <= 0) {
@@ -68,7 +85,8 @@ export function batchUpgradeSelectedStar(state, starId, field, budget) {
     return;
   }
 
-  const summary = star.name + " batch upgraded " + titleCase(field) + " by " + purchased + " for " + spent + " credits.";
+  const starCount = Object.keys(touchedStars).length;
+  const summary = "Empire batch upgraded " + titleCase(field) + " by " + purchased + " for " + spent + " credits across " + starCount + " star" + (starCount === 1 ? "" : "s") + ".";
   state.messages.unshift(makeMessage(state.clockHours, summary));
   showToast(summary);
 }
