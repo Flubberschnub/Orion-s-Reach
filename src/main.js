@@ -97,6 +97,7 @@ function cacheDom() {
 function preparePreviewState() {
   app.state = normalizeGameState(createNewGame(Date.now()));
   app.state.paused = true;
+  app.state.started = false;
   recomputeCaches(app.state);
   ensureSelectionIsValid(app.state);
 }

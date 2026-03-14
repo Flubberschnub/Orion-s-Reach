@@ -26,6 +26,7 @@ export function createNewGame(seed) {
     seed,
     running: true,
     paused: false,
+    started: true,
     speed: 1,
     clockHours: 0,
     productionCountdown: PRODUCTION_CYCLE_HOURS,
@@ -269,6 +270,7 @@ export function normalizeGameState(state) {
   state.stars = state.stars || [];
   state.carriers = state.carriers || [];
   state.nextCarrierId = state.nextCarrierId || 1;
+  state.started = state.started === undefined ? (state.clockHours > 0 || !state.paused) : !!state.started;
 
   state.players.forEach((player) => {
     const focusHidden = player.researchFocus === null;
@@ -306,6 +308,21 @@ export function recomputeCaches(state) {
   for (let index = 0; index < state.players.length; index += 1) {
     state.players[index].stats = computePlayerStats(state, index);
   }
+}
+
+export function hasMatchStarted(state) {
+  return !!(state && (state.started || state.clockHours > 0 || !state.paused));
+}
+
+export function isDarkGalaxyActive(state) {
+  const mode = getStateSettings(state).darkGalaxy;
+  if (mode === 'dark_galaxy') {
+    return true;
+  }
+  if (mode === 'dark_start') {
+    return !hasMatchStarted(state);
+  }
+  return false;
 }
 
 function computeVisibility(state, playerId) {

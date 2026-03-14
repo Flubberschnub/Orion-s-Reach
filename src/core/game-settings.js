@@ -17,6 +17,7 @@ export const GAME_SETTINGS_DEFAULTS = {
   gateBuild: 'standard',
   randomGates: 'none',
   wormholes: 'standard',
+  darkGalaxy: 'dark_start',
   formalAlliances: true,
   allianceBreakDelayHours: 24,
   tradeScanning: false,
@@ -168,6 +169,17 @@ export const CREATE_GAME_SECTIONS = [
           choice('dense', 'Dense Wormholes')
         ],
         help: 'How many random wormhole links are seeded into the galaxy.'
+      },
+      {
+        path: 'darkGalaxy',
+        label: 'Dark Galaxy',
+        type: 'select',
+        options: [
+          choice('dark_galaxy', 'Dark Galaxy'),
+          choice('dark_start', 'Dark Start'),
+          choice('disabled', 'Disabled')
+        ],
+        help: 'Dark Galaxy hides unscanned stars for the whole match. Dark Start hides them only until the room first begins.'
       },
       {
         path: 'gateBuild',
@@ -404,6 +416,7 @@ export function normalizeGameSettings(input = {}) {
   settings.gateBuild = ['disabled', 'standard', 'cheap'].includes(source.gateBuild) ? source.gateBuild : settings.gateBuild;
   settings.randomGates = ['none', 'sparse', 'standard'].includes(source.randomGates) ? source.randomGates : settings.randomGates;
   settings.wormholes = ['none', 'standard', 'dense'].includes(source.wormholes) ? source.wormholes : settings.wormholes;
+  settings.darkGalaxy = ['disabled', 'dark_start', 'dark_galaxy'].includes(source.darkGalaxy) ? source.darkGalaxy : settings.darkGalaxy;
   settings.formalAlliances = parseBoolean(source.formalAlliances, settings.formalAlliances);
   settings.allianceBreakDelayHours = [0, 6, 12, 24].includes(parseInteger(source.allianceBreakDelayHours, settings.allianceBreakDelayHours)) ? parseInteger(source.allianceBreakDelayHours, settings.allianceBreakDelayHours) : settings.allianceBreakDelayHours;
   settings.tradeScanning = parseBoolean(source.tradeScanning, settings.tradeScanning);

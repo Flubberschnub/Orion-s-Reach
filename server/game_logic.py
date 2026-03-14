@@ -486,6 +486,7 @@ def default_game_settings(player_count=DEFAULT_PLAYER_COUNT):
         'gateBuild': 'standard',
         'randomGates': 'none',
         'wormholes': 'standard',
+        'darkGalaxy': 'dark_start',
         'formalAlliances': True,
         'allianceBreakDelayHours': 24,
         'tradeScanning': False,
@@ -541,6 +542,7 @@ def sanitize_game_settings(payload=None, player_count=None):
     settings['gateBuild'] = sanitize_choice(raw.get('gateBuild'), {'disabled', 'standard', 'cheap'}, settings['gateBuild'])
     settings['randomGates'] = sanitize_choice(raw.get('randomGates'), RANDOM_GATE_CHANCES.keys(), settings['randomGates'])
     settings['wormholes'] = sanitize_choice(raw.get('wormholes'), WORMHOLE_DENSITY_MULTIPLIERS.keys(), settings['wormholes'])
+    settings['darkGalaxy'] = sanitize_choice(raw.get('darkGalaxy'), {'disabled', 'dark_start', 'dark_galaxy'}, settings['darkGalaxy'])
     settings['formalAlliances'] = sanitize_bool(raw.get('formalAlliances'), settings['formalAlliances'])
     settings['allianceBreakDelayHours'] = int(clamp(sanitize_whole_number(raw.get('allianceBreakDelayHours')) or settings['allianceBreakDelayHours'], 0, 72))
     settings['tradeScanning'] = sanitize_bool(raw.get('tradeScanning'), settings['tradeScanning'])
@@ -783,6 +785,7 @@ def create_new_game(seed=None, player_count=DEFAULT_PLAYER_COUNT, start_paused=F
         'seed': int(seed),
         'running': True,
         'paused': bool(start_paused),
+        'started': not bool(start_paused),
         'speed': settings['startingSpeed'],
         'clockHours': 0,
         'productionCountdown': PRODUCTION_CYCLE_HOURS,
@@ -1724,12 +1727,16 @@ def apply_command(state, actor_id, command, payload=None):
         raise CommandError('This room slot is not assigned to an empire.')
     if command == 'toggle_pause':
         state['paused'] = not state['paused']
+        if not state['paused']:
+            state['started'] = True
         return
     if command == 'set_speed':
         state['speed'] = sanitize_ticks_per_hour(payload.get('speed', state.get('speed', 1)), state.get('speed', 1))
         state['paused'] = False
+        state['started'] = True
         return
     if command == 'advance_24':
+        state['started'] = True
         advance_game_hours(state, 24)
         return
     if command == 'upgrade_star':

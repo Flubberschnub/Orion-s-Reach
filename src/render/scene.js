@@ -8,6 +8,7 @@ import {
   getStar,
   hyperspaceRange,
   isCarrierVisible,
+  isDarkGalaxyActive,
   scanningRange,
   starToPoint,
   totalDefendingShipsAtStar
@@ -138,13 +139,20 @@ function drawBackground(ctx) {
 }
 
 function drawGalaxyRings(ctx, camera) {
+  if (isDarkGalaxyActive(app.state)) {
+    return;
+  }
   [280, 480, 700].forEach((radius) => {
     drawProjectedCircle(ctx, camera, { x: 0, y: 0, z: 0 }, radius, "rgba(106, 190, 255, 0.08)");
   });
 }
 
 function drawWormholes(ctx, camera) {
+  const darkGalaxyActive = isDarkGalaxyActive(app.state);
   app.state.wormholes.forEach((link) => {
+    if (darkGalaxyActive && (!app.state.visibility[link.a] || !app.state.visibility[link.b])) {
+      return;
+    }
     const from = projectStar(camera, getStar(app.state, link.a));
     const to = projectStar(camera, getStar(app.state, link.b));
     if (!from || !to) {
@@ -184,6 +192,7 @@ function drawRoutes(ctx, camera) {
 }
 
 function drawStars(ctx, camera) {
+  const darkGalaxyActive = isDarkGalaxyActive(app.state);
   const visibleStars = app.state.stars
     .map((star) => ({ star, projected: projectStar(camera, star) }))
     .filter((entry) => !!entry.projected)
@@ -193,6 +202,9 @@ function drawStars(ctx, camera) {
     const star = entry.star;
     const projected = entry.projected;
     const visible = !!app.state.visibility[star.id];
+    if (darkGalaxyActive && !visible) {
+      return;
+    }
     const owner = star.ownerId !== null ? getPlayer(app.state, star.ownerId) : null;
     const color = owner ? owner.color : "#90a2b7";
     const localStrength = totalDefendingShipsAtStar(app.state, star);

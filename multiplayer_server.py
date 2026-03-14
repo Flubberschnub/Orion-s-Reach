@@ -61,6 +61,7 @@ class Room:
         if not self.state['running'] or not self.state['paused'] or self.state['clockHours'] > 0:
             return
         self.state['paused'] = False
+        self.state['started'] = True
         push_message(self.state, 'All command slots are filled. Auto-start engaged.')
 
     def describe_locked(self):
