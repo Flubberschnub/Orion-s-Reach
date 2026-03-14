@@ -375,6 +375,7 @@ select {
 }
 
 .summary-card .mini-label,
+.intel-card .mini-label,
 .metric-label,
 .small-print {
   display: block;
@@ -383,6 +384,7 @@ select {
 }
 
 .summary-card strong,
+.intel-card strong,
 .metric-value {
   display: block;
   margin-top: 4px;
@@ -733,3 +735,4 @@ select {
     width: 100px;
   }
 }
+

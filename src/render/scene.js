@@ -260,6 +260,7 @@ function drawCarriers(ctx, camera) {
     ctx.save();
     ctx.globalAlpha = visible ? 0.96 : 0.14;
     ctx.translate(projected.x, projected.y);
+    ctx.rotate(carrierFacingAngle(camera, carrier, projected));
     ctx.fillStyle = owner.color;
     ctx.beginPath();
     ctx.moveTo(0, -size);
@@ -290,6 +291,19 @@ function drawCarriers(ctx, camera) {
   });
 }
 
+function carrierFacingAngle(camera, carrier, projected) {
+  if (!carrier.transit) {
+    return 0;
+  }
+
+  const destination = projectPoint(camera, starToPoint(getStar(app.state, carrier.transit.toStarId)));
+  if (!destination) {
+    return 0;
+  }
+
+  return Math.atan2(destination.y - projected.y, destination.x - projected.x) + Math.PI / 2;
+}
+
 function drawSelectionHints(ctx, camera) {
   if (!app.state.selection) {
     return;
@@ -297,12 +311,19 @@ function drawSelectionHints(ctx, camera) {
   const human = getPlayer(app.state, HUMAN_PLAYER_ID);
   if (app.state.selection.type === "star") {
     const star = getStar(app.state, app.state.selection.id);
-    drawProjectedCircle(ctx, camera, star, scanningRange(human), "rgba(124, 217, 255, 0.12)");
-    drawProjectedCircle(ctx, camera, star, hyperspaceRange(human), "rgba(158, 247, 211, 0.14)");
+    const owner = star && star.ownerId !== null ? getPlayer(app.state, star.ownerId) : human;
+    drawProjectedCircle(ctx, camera, star, scanningRange(owner), "rgba(124, 217, 255, 0.12)");
+    drawProjectedCircle(ctx, camera, star, hyperspaceRange(owner), "rgba(158, 247, 211, 0.14)");
   } else {
     const carrier = getCarrier(app.state, app.state.selection.id);
     if (carrier && carrier.dockedStarId !== null) {
-      drawProjectedCircle(ctx, camera, getStar(app.state, carrier.dockedStarId), hyperspaceRange(human), "rgba(255, 207, 138, 0.14)");
+      drawProjectedCircle(
+        ctx,
+        camera,
+        getStar(app.state, carrier.dockedStarId),
+        hyperspaceRange(getPlayer(app.state, carrier.ownerId)),
+        "rgba(255, 207, 138, 0.14)"
+      );
     }
   }
 }
@@ -338,3 +359,4 @@ function drawProjectedCircle(ctx, camera, center, radius, strokeStyle) {
 function isSelected(type, id) {
   return !!app.state.selection && app.state.selection.type === type && app.state.selection.id === id;
 }
+
