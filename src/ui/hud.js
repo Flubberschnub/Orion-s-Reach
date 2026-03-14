@@ -332,7 +332,7 @@ function renderCarrierSelection(carrier) {
     '<div class="selection-meta">' + escapeHtml(owner.name) + ' - ' + escapeHtml(describeCarrierLocation(app.state, carrier)) + '</div>',
     '<div class="metrics-grid compact-metrics-grid">',
     metricBlock("Ships", carrier.ships),
-    metricBlock("Status", carrier.transit ? "Transit" : "Docked"),
+    metricBlock("Status", carrier.transit ? "Transit" : carrier.launchQueued ? "Queued" : "Docked"),
     metricBlock("ETA Next", formatCarrierEta(currentEta)),
     metricBlock("ETA Final", formatCarrierEta(finalEta)),
     metricBlock("Route", routeEntries.length ? routeEntries.length + " hops" : "None"),
@@ -341,7 +341,7 @@ function renderCarrierSelection(carrier) {
       actionButton("transfer-ships", "+5", { id: carrier.id, amount: 5 }, !!dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID) +
       actionButton("transfer-ships", "-5", { id: carrier.id, amount: -5 }, !!dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID && carrier.ships > 0) +
       actionButton("toggle-route", app.ui.routeModeCarrierId === carrier.id ? "Stop Queue" : "Queue Route", { id: carrier.id }, !carrier.transit) +
-      actionButton("launch-carrier", "Launch", { id: carrier.id }, !carrier.transit && carrier.route.length > 0) +
+      actionButton("launch-carrier", carrier.launchQueued ? "Queued" : "Launch", { id: carrier.id }, !carrier.transit && carrier.route.length > 0 && !carrier.launchQueued) +
       actionButton("clear-route", "Clear Route", { id: carrier.id }, carrier.route.length > 0 || carrier.transit) +
       '</div>' : '',
     dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID ? [
@@ -386,7 +386,7 @@ function renderCarrierSelection(carrier) {
         '</div>'
       ].join("");
     }).join("")) : '<div class="selection-meta">No queued waypoints.</div>',
-    dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID ? '<div class="selection-meta">Docked at ' + escapeHtml(dockedStar.name) + '. Transfer ships, set a waypoint order, then queue the route.</div>' : '',
+    dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID ? '<div class="selection-meta">' + (carrier.launchQueued ? 'Launch queued for the next tick. Clear the route before then if you want to cancel it.' : 'Docked at ' + escapeHtml(dockedStar.name) + '. Transfer ships, set a waypoint order, then queue the route.') + '</div>' : '',
     '</div>'
   ].join("");
 }

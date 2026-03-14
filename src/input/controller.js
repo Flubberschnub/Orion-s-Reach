@@ -23,7 +23,7 @@ import {
   clearCarrierRoute,
   giftCredits,
   humanSetRelation,
-  launchCarrierIfPossible,
+  queueCarrierLaunch,
   queueWaypoint,
   removeWaypoint,
   setTransferTarget,
@@ -96,6 +96,7 @@ function handleFieldInput(event) {
     } else {
       app.state.speed = speed;
       app.state.paused = false;
+      app.ui.accumulator = 0;
     }
     return;
   }
@@ -292,7 +293,7 @@ async function handleActionClick(event) {
     if (isMultiplayerEnabled()) {
       await sendMultiplayerCommand('launch_carrier', { carrierId: Number(button.dataset.id) });
     } else {
-      launchCarrierIfPossible(app.state, getCarrier(app.state, Number(button.dataset.id)));
+      queueCarrierLaunch(app.state, getCarrier(app.state, Number(button.dataset.id)));
     }
   } else if (action === 'clear-route') {
     if (isMultiplayerEnabled()) {

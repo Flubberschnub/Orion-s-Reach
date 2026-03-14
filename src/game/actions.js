@@ -134,6 +134,7 @@ export function createCarrierAtStar(state, ownerId, starId) {
     dockedStarId: starId,
     transit: null,
     route: [],
+    launchQueued: false,
     resumeRouteAfterCombat: false
   };
   state.carriers.push(carrier);
@@ -216,6 +217,7 @@ export function clearCarrierRoute(state, carrierId) {
     return;
   }
   carrier.route = [];
+  carrier.launchQueued = false;
   carrier.resumeRouteAfterCombat = false;
   app.ui.routeModeCarrierId = null;
 }
@@ -227,13 +229,35 @@ export function removeWaypoint(state, carrierId, index) {
   }
   carrier.route.splice(index, 1);
   if (!carrier.route.length) {
+    carrier.launchQueued = false;
     carrier.resumeRouteAfterCombat = false;
   }
 }
 
+export function queueCarrierLaunch(state, carrier) {
+  if (!carrier || carrier.dockedStarId === null || !carrier.route.length) {
+    return false;
+  }
+  const originId = carrier.dockedStarId;
+  const destinationId = getWaypointStarId(carrier.route[0]);
+  if (!canTravelDirect(state, carrier.ownerId, originId, destinationId)) {
+    if (carrier.ownerId === HUMAN_PLAYER_ID) {
+      showToast("Destination is outside propulsion range.");
+    }
+    return false;
+  }
+  if (carrier.launchQueued) {
+    return false;
+  }
+  carrier.launchQueued = true;
+  carrier.resumeRouteAfterCombat = false;
+  state.messages.unshift(makeMessage(state.clockHours, carrier.name + " launch queued for " + getStar(state, destinationId).name + "."));
+  return true;
+}
+
 export function launchCarrierIfPossible(state, carrier) {
   if (!carrier || carrier.dockedStarId === null || !carrier.route.length) {
-    return;
+    return false;
   }
   const originId = carrier.dockedStarId;
   const waypoint = carrier.route[0];
@@ -242,7 +266,8 @@ export function launchCarrierIfPossible(state, carrier) {
     if (carrier.ownerId === HUMAN_PLAYER_ID) {
       showToast("Destination is outside propulsion range.");
     }
-    return;
+    carrier.launchQueued = false;
+    return false;
   }
   carrier.route.shift();
   const eta = travelHours(state, carrier.ownerId, originId, destinationId);
@@ -255,8 +280,10 @@ export function launchCarrierIfPossible(state, carrier) {
     finalTickDistance: distanceBetweenStars(getStar(state, originId), getStar(state, destinationId)) / eta
   };
   carrier.dockedStarId = null;
+  carrier.launchQueued = false;
   carrier.resumeRouteAfterCombat = false;
   state.messages.unshift(makeMessage(state.clockHours, carrier.name + " launched for " + getStar(state, destinationId).name + "."));
+  return true;
 }
 
 export function queueWaypoint(state, carrierId, starId) {

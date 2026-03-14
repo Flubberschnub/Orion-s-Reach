@@ -225,6 +225,7 @@ function createStartingCarriers(state) {
       dockedStarId: state.players[index].homeStarId,
       transit: null,
       route: [],
+      launchQueued: false,
       resumeRouteAfterCombat: false
     });
     getStar(state, state.players[index].homeStarId).ships -= 8;
@@ -286,6 +287,7 @@ export function normalizeGameState(state) {
 
   state.carriers.forEach((carrier) => {
     carrier.route = normalizeRoute(carrier.route);
+    carrier.launchQueued = !!carrier.launchQueued;
     carrier.resumeRouteAfterCombat = !!carrier.resumeRouteAfterCombat;
     if (carrier.transit) {
       carrier.transit.order = normalizeWaypointOrder(carrier.transit.order);
@@ -751,7 +753,7 @@ export function carrierCurrentEtaHours(state, carrier) {
   if (carrier.dockedStarId === null || !carrier.route.length) {
     return null;
   }
-  return travelHours(state, carrier.ownerId, carrier.dockedStarId, getWaypointStarId(carrier.route[0]));
+  return travelHours(state, carrier.ownerId, carrier.dockedStarId, getWaypointStarId(carrier.route[0])) + (carrier.launchQueued ? 1 : 0);
 }
 
 export function carrierFinalEtaHours(state, carrier) {
@@ -764,7 +766,7 @@ export function carrierFinalEtaHours(state, carrier) {
     return null;
   }
 
-  let total = carrier.transit ? carrier.transit.hoursRemaining : 0;
+  let total = carrier.transit ? carrier.transit.hoursRemaining : (carrier.launchQueued ? 1 : 0);
   let originId = carrier.transit ? carrier.transit.toStarId : carrier.dockedStarId;
 
   for (let index = 0; index < carrier.route.length; index += 1) {
@@ -780,7 +782,8 @@ export function describeCarrierLocation(state, carrier) {
   if (carrier.transit) {
     return getStar(state, carrier.transit.fromStarId).name + " -> " + getStar(state, carrier.transit.toStarId).name + " (" + carrier.transit.hoursRemaining + "h)";
   }
-  return "Docked at " + getStar(state, carrier.dockedStarId).name;
+  const suffix = carrier.launchQueued ? " (launch queued)" : "";
+  return "Docked at " + getStar(state, carrier.dockedStarId).name + suffix;
 }
 
 export function isCarrierVisible(state, carrier) {

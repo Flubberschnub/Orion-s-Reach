@@ -433,7 +433,7 @@ def create_starting_carriers(state):
     if starting_ships <= 0:
         return carriers
     for index, player in enumerate(state['players']):
-        carriers.append({'id': state['nextCarrierId'], 'name': player['name'].split(' ')[0] + ' I', 'ownerId': index, 'ships': starting_ships, 'dockedStarId': player['homeStarId'], 'transit': None, 'route': [], 'resumeRouteAfterCombat': False})
+        carriers.append({'id': state['nextCarrierId'], 'name': player['name'].split(' ')[0] + ' I', 'ownerId': index, 'ships': starting_ships, 'dockedStarId': player['homeStarId'], 'transit': None, 'route': [], 'launchQueued': False, 'resumeRouteAfterCombat': False})
         state['nextCarrierId'] += 1
         home_star = get_star(state, player['homeStarId'])
         home_star['ships'] = max(0, home_star['ships'] - starting_ships)
@@ -914,7 +914,7 @@ def carrier_roman_suffix(state, owner_id):
 
 
 def create_carrier_at_star(state, owner_id, star_id):
-    carrier = {'id': state['nextCarrierId'], 'name': state['players'][owner_id]['name'].split(' ')[0] + ' ' + carrier_roman_suffix(state, owner_id), 'ownerId': owner_id, 'ships': 0, 'dockedStarId': star_id, 'transit': None, 'route': [], 'resumeRouteAfterCombat': False}
+    carrier = {'id': state['nextCarrierId'], 'name': state['players'][owner_id]['name'].split(' ')[0] + ' ' + carrier_roman_suffix(state, owner_id), 'ownerId': owner_id, 'ships': 0, 'dockedStarId': star_id, 'transit': None, 'route': [], 'launchQueued': False, 'resumeRouteAfterCombat': False}
     state['nextCarrierId'] += 1
     state['carriers'].append(carrier)
     return carrier
@@ -935,6 +935,20 @@ def update_player_stats(state):
         player['stats'] = compute_player_stats(state, player['id'])
 
 
+def queue_carrier_launch(state, carrier):
+    if not carrier or carrier['dockedStarId'] is None or not carrier['route']:
+        raise CommandError('Carrier needs a queued route to launch.')
+    origin_id = carrier['dockedStarId']
+    destination_id = get_waypoint_star_id(carrier['route'][0])
+    if not can_travel_direct(state, carrier['ownerId'], origin_id, destination_id):
+        raise CommandError('Destination is outside propulsion range.')
+    if carrier.get('launchQueued'):
+        return
+    carrier['launchQueued'] = True
+    carrier['resumeRouteAfterCombat'] = False
+    push_message(state, carrier['name'] + ' launch queued for ' + get_star(state, destination_id)['name'] + '.')
+
+
 def launch_carrier_if_possible(state, carrier):
     if not carrier or carrier['dockedStarId'] is None or not carrier['route']:
         raise CommandError('Carrier needs a queued route to launch.')
@@ -942,11 +956,13 @@ def launch_carrier_if_possible(state, carrier):
     waypoint = carrier['route'][0]
     destination_id = get_waypoint_star_id(waypoint)
     if not can_travel_direct(state, carrier['ownerId'], origin_id, destination_id):
+        carrier['launchQueued'] = False
         raise CommandError('Destination is outside propulsion range.')
     carrier['route'].pop(0)
     eta = travel_hours(state, carrier['ownerId'], origin_id, destination_id)
     carrier['transit'] = {'fromStarId': origin_id, 'toStarId': destination_id, 'totalHours': eta, 'hoursRemaining': eta, 'order': get_waypoint_order(waypoint), 'finalTickDistance': distance_between_stars(get_star(state, origin_id), get_star(state, destination_id)) / eta}
     carrier['dockedStarId'] = None
+    carrier['launchQueued'] = False
     carrier['resumeRouteAfterCombat'] = False
     push_message(state, carrier['name'] + ' launched for ' + get_star(state, destination_id)['name'] + '.')
 
@@ -1084,6 +1100,7 @@ def clear_carrier_route(state, actor_id, carrier_id):
     if not carrier or carrier['ownerId'] != actor_id:
         raise CommandError('You can only edit routes for your own carriers.')
     carrier['route'] = []
+    carrier['launchQueued'] = False
     carrier['resumeRouteAfterCombat'] = False
 
 
@@ -1096,6 +1113,7 @@ def remove_waypoint(state, actor_id, carrier_id, index):
         raise CommandError('Waypoint no longer exists.')
     carrier['route'].pop(index)
     if not carrier['route']:
+        carrier['launchQueued'] = False
         carrier['resumeRouteAfterCombat'] = False
 
 
@@ -1474,6 +1492,19 @@ def resume_interrupted_carrier_routes(state):
             carrier['resumeRouteAfterCombat'] = False
 
 
+def launch_queued_carriers(state):
+    for carrier in state['carriers']:
+        if not carrier.get('launchQueued'):
+            continue
+        carrier['launchQueued'] = False
+        if carrier['transit'] or carrier['dockedStarId'] is None or not carrier['route']:
+            continue
+        try:
+            launch_carrier_if_possible(state, carrier)
+        except CommandError:
+            push_message(state, carrier['name'] + ' could not launch and remains docked.')
+
+
 def ships_produced_per_cycle(player, stats):
     return stats['industry'] * (2 + player['tech']['manufacturing'])
 
@@ -1672,6 +1703,7 @@ def advance_game_hour(state):
     advance_carriers(state)
     resolve_all_battles(state)
     resume_interrupted_carrier_routes(state)
+    launch_queued_carriers(state)
     resolve_research_tick(state)
     resolve_ship_production_tick(state)
     if state['clockHours'] % PRODUCTION_CYCLE_HOURS == 0:
@@ -1725,7 +1757,7 @@ def apply_command(state, actor_id, command, payload=None):
         carrier = get_carrier(state, int(payload['carrierId']))
         if not carrier or carrier['ownerId'] != actor_id:
             raise CommandError('You can only launch your own carriers.')
-        launch_carrier_if_possible(state, carrier)
+        queue_carrier_launch(state, carrier)
         return
     if command == 'clear_route':
         clear_carrier_route(state, actor_id, int(payload['carrierId']))

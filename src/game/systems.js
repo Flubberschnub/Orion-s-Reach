@@ -54,6 +54,7 @@ export function advanceGameHour(state) {
   advanceCarriers(state);
   resolveAllBattles(state);
   resumeInterruptedCarrierRoutes(state);
+  launchQueuedCarriers(state);
   resolveResearchTick(state);
   resolveShipProductionTick(state);
 
@@ -223,6 +224,20 @@ function resumeInterruptedCarrierRoutes(state) {
     }
     if (star.ownerId !== carrier.ownerId) {
       carrier.resumeRouteAfterCombat = false;
+      continue;
+    }
+    launchCarrierIfPossible(state, carrier);
+  }
+}
+
+function launchQueuedCarriers(state) {
+  for (let index = 0; index < state.carriers.length; index += 1) {
+    const carrier = state.carriers[index];
+    if (!carrier.launchQueued) {
+      continue;
+    }
+    carrier.launchQueued = false;
+    if (carrier.transit || carrier.dockedStarId === null || !carrier.route.length) {
       continue;
     }
     launchCarrierIfPossible(state, carrier);

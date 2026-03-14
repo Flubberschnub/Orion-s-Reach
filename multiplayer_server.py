@@ -187,6 +187,9 @@ class Room:
                 actor_id = participant['playerId']
                 normalized_payload = self._canonicalize_payload_locked(participant, command, payload)
                 apply_command(self.state, actor_id, command, normalized_payload)
+                if command == 'set_speed':
+                    self.accumulator_ms = 0.0
+                    self.last_tick = time.monotonic()
                 update_player_stats(self.state)
             self.seq += 1
             self._broadcast_locked()
