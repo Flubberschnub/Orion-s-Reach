@@ -469,6 +469,13 @@ def reveal_visible_stars(state, point, range_limit, visible, queue):
         queue.append(star['id'])
 
 
+def reveal_star_by_id(state, star_id, visible):
+    star = get_star(state, star_id)
+    if not star or visible.get(star['id']):
+        return
+    visible[star['id']] = True
+
+
 def compute_visibility_data(state, player_id):
     player = get_player(state, player_id)
     if not player:
@@ -515,7 +522,7 @@ def compute_visibility_data(state, player_id):
         star_id = queue[queue_index]
         queue_index += 1
         for neighbor_id in wormhole_neighbors.get(star_id, []):
-            add_star_scan_source(neighbor_id)
+            reveal_star_by_id(state, neighbor_id, visible)
 
     return {'visible': visible, 'scanSources': scan_sources}
 

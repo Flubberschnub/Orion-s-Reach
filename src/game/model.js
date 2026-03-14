@@ -484,6 +484,14 @@ function revealVisibleStars(state, point, range, visible, queue) {
   }
 }
 
+function revealStarById(state, starId, visible) {
+  const star = getStar(state, starId);
+  if (!star || visible[star.id]) {
+    return;
+  }
+  visible[star.id] = true;
+}
+
 function computeVisibilityData(state, playerId) {
   const player = getPlayer(state, playerId);
   if (!player) {
@@ -548,7 +556,7 @@ function computeVisibilityData(state, playerId) {
     const starId = queue[queueIndex];
     const neighbors = wormholeNeighbors[starId] || [];
     for (let neighborIndex = 0; neighborIndex < neighbors.length; neighborIndex += 1) {
-      addStarScanSource(neighbors[neighborIndex]);
+      revealStarById(state, neighbors[neighborIndex], visible);
     }
   }
 
