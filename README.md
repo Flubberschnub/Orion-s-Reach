@@ -14,10 +14,16 @@ Then open [http://localhost:8000/index.html](http://localhost:8000/index.html) a
 
 ## Run Multiplayer
 
-From the project folder:
+For a quick in-memory server from the project folder:
 
 ```powershell
 python multiplayer_server.py
+```
+
+For persistent multiplayer with Postgres in Docker:
+
+```powershell
+docker compose up --build
 ```
 
 Then open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) in your browser. The landing screen lets you:
@@ -29,8 +35,10 @@ Then open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) in your browser. The 
 Notes:
 
 - The multiplayer server is authoritative. Clients send commands and receive snapshots over HTTP + Server-Sent Events.
+- If `ORIONS_REACH_DATABASE_URL` is unset, the server runs in memory-only mode just like before.
+- `docker compose up --build` starts both the app server and a Postgres database, so rooms, claimed empire slots, and token-based users survive server restarts.
 - New multiplayer rooms start paused so everyone can join before the host begins the match.
-- The first player to join a room becomes the host for pause, speed, and new-game controls.
+- The first player to claim a room becomes the host for pause, speed, and new-game controls, and that host role is persisted with the room membership.
 - Room size is configurable from 2 to 24 players, and total stars scale with player count.
 - By default the server listens on `0.0.0.0:8765`, so other machines on your LAN can connect if you replace `127.0.0.1` with the host machine's LAN IP.
 - Refreshing the same room in the same browser reuses that room's saved multiplayer token and attempts to reclaim the same empire.
@@ -65,4 +73,12 @@ Notes:
 - `src/ui/start-screen.js`: landing-screen flow for hosting, joining, and local skirmish entry
 - `src/input/controller.js`: DOM events, pointer controls, and action routing
 - `multiplayer_server.py`: authoritative HTTP/SSE multiplayer server entrypoint
+- `server/config.py`: server-side constants and data tables
+- `server/content.py`: shared bulletin/news content loading
+- `server/common.py`: math, sanitization, and message helpers
+- `server/settings.py`: multiplayer room settings defaults and validation
+- `server/worldgen.py`: player, star, carrier, and galaxy generation
+- `server/views.py`: per-player snapshot remapping for multiplayer clients
+- `server/rooms.py`: room lifecycle, memberships, and tick orchestration
+- `server/persistence.py`: Postgres-backed room and user persistence
 - `server/game_logic.py`: Python port of the simulation and command rules used by the server

@@ -1,0 +1,7 @@
+.git
+__pycache__/
+server/__pycache__/
+*.log
+server.err.log
+server.out.log
+.venv/

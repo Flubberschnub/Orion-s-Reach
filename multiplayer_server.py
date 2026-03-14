@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 
 from server.config import MAX_PLAYER_COUNT, MIN_PLAYER_COUNT
 from server.errors import CommandError
+from server.persistence import build_persistence_store_from_env
 from server.rooms import (
     RoomManager,
     sanitize_empire_choice,
@@ -22,7 +23,8 @@ from server.settings import sanitize_game_settings
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get('ORIONS_REACH_HOST', '0.0.0.0')
 PORT = int(os.environ.get('ORIONS_REACH_PORT', '8765'))
-MANAGER = RoomManager()
+PERSISTENCE = build_persistence_store_from_env()
+MANAGER = RoomManager(store=PERSISTENCE)
 
 
 class OrionRequestHandler(SimpleHTTPRequestHandler):
@@ -32,7 +34,13 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == '/api/status':
-            self.send_json({'ok': True, 'multiplayer': True, 'minPlayers': MIN_PLAYER_COUNT, 'maxPlayers': MAX_PLAYER_COUNT})
+            self.send_json({
+                'ok': True,
+                'multiplayer': True,
+                'minPlayers': MIN_PLAYER_COUNT,
+                'maxPlayers': MAX_PLAYER_COUNT,
+                'persistence': 'postgres' if PERSISTENCE.enabled else 'memory',
+            })
             return
         if parsed.path == '/api/room-info':
             self.handle_room_info(parsed)
@@ -163,7 +171,8 @@ def main():
     ticker = threading.Thread(target=tick_forever, daemon=True)
     ticker.start()
     server = ThreadingHTTPServer((HOST, PORT), OrionRequestHandler)
-    print(f"Multiplayer server running at http://{HOST}:{PORT} (use this machine's LAN IP for other devices)")
+    mode = 'Postgres persistence' if PERSISTENCE.enabled else 'in-memory mode'
+    print(f"Multiplayer server running at http://{HOST}:{PORT} ({mode}; use this machine's LAN IP for other devices)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
