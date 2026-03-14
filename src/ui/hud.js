@@ -52,6 +52,7 @@ export function renderHud() {
   const state = app.state;
   const human = getPlayer(state, HUMAN_PLAYER_ID);
   const freezeSelection = !app.ui.forceSelectionRender && shouldFreezeSelectionRender(focusSnapshot);
+  const freezeTabs = shouldFreezeTabRender(focusSnapshot);
 
   app.dom.clockLabel.textContent = formatClock(state.clockHours);
   app.dom.creditsLabel.textContent = String(human.credits);
@@ -65,7 +66,7 @@ export function renderHud() {
   if (!freezeSelection) {
     renderSelection();
   }
-  renderTabs();
+  renderTabs(freezeTabs);
 
   app.dom.waypointBanner.classList.toggle("hidden", app.ui.routeModeCarrierId === null);
   app.dom.helpOverlay.classList.toggle("hidden", !app.ui.overlayHelpOpen);
@@ -115,7 +116,9 @@ function captureFocusedField() {
     start: typeof active.selectionStart === "number" ? active.selectionStart : null,
     end: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
     withinSelection: app.dom.selectionContent.contains(active),
-    selectionKey: selectionStateKey(app.state.selection)
+    selectionKey: selectionStateKey(app.state.selection),
+    withinTab: app.dom.tabContent.contains(active),
+    activeTab: app.ui.activeTab
   };
 }
 
@@ -160,6 +163,16 @@ function selectionStateKey(selection) {
     return "none";
   }
   return selection.type + ":" + selection.id;
+}
+
+function shouldFreezeTabRender(snapshot) {
+  if (!snapshot || !snapshot.withinTab) {
+    return false;
+  }
+  if (snapshot.activeTab !== app.ui.activeTab) {
+    return false;
+  }
+  return !!document.getElementById(snapshot.id);
 }
 
 function renderEmpireSummary() {
@@ -412,10 +425,14 @@ function renderEmpireStatsCard(player) {
   ].join("");
 }
 
-function renderTabs() {
+function renderTabs(freezeContent) {
   const buttons = app.dom.tabStrip.querySelectorAll(".tab-btn");
   for (let index = 0; index < buttons.length; index += 1) {
     buttons[index].classList.toggle("active", buttons[index].dataset.tab === app.ui.activeTab);
+  }
+
+  if (freezeContent) {
+    return;
   }
 
   if (app.ui.activeTab === "overview") {
