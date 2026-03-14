@@ -378,6 +378,95 @@ def compute_power(state, player_id):
     return int(round(stats['ships'] + stats['industry'] * 4 + stats['economy'] * 2 + tech_power * 8))
 
 
+def has_match_started(state):
+    return bool(state and (state.get('started') or state.get('clockHours', 0) > 0 or not state.get('paused', False)))
+
+
+def is_dark_galaxy_active(state):
+    mode = settings_for_state(state)['darkGalaxy']
+    if mode == 'dark_galaxy':
+        return True
+    if mode == 'dark_start':
+        return not has_match_started(state)
+    return False
+
+
+def reveal_visible_stars(state, point, range_limit, visible, queue):
+    for star in state['stars']:
+        if visible.get(star['id']) or distance_to_point(star, point) > range_limit:
+            continue
+        visible[star['id']] = True
+        queue.append(star['id'])
+
+
+def compute_visibility_data(state, player_id):
+    player = get_player(state, player_id)
+    if not player:
+        return {'visible': {}, 'scanSources': []}
+
+    range_limit = scanning_range(player)
+    visible = {}
+    scan_sources = []
+    relay_expanded = set()
+    wormhole_neighbors = {}
+    queue = []
+    allied_ids = [player_id]
+
+    for link in state['wormholes']:
+        wormhole_neighbors.setdefault(link['a'], []).append(link['b'])
+        wormhole_neighbors.setdefault(link['b'], []).append(link['a'])
+
+    for index in range(len(state['players'])):
+        if index != player_id and are_allied(state, player_id, index):
+            allied_ids.append(index)
+
+    def add_star_scan_source(star_id):
+        if star_id in relay_expanded:
+            return
+        star = get_star(state, star_id)
+        if not star:
+            return
+        relay_expanded.add(star_id)
+        scan_sources.append({'x': star['x'], 'y': star['y'], 'z': star['z']})
+        reveal_visible_stars(state, star, range_limit, visible, queue)
+
+    def add_point_scan_source(point):
+        scan_sources.append({'x': point['x'], 'y': point['y'], 'z': point['z']})
+        reveal_visible_stars(state, point, range_limit, visible, queue)
+
+    for owner_id in allied_ids:
+        for star in owned_stars_for(state, owner_id):
+            add_star_scan_source(star['id'])
+        for carrier in carriers_for_owner(state, owner_id):
+            add_point_scan_source(carrier_world_position(state, carrier))
+
+    queue_index = 0
+    while queue_index < len(queue):
+        star_id = queue[queue_index]
+        queue_index += 1
+        for neighbor_id in wormhole_neighbors.get(star_id, []):
+            add_star_scan_source(neighbor_id)
+
+    return {'visible': visible, 'scanSources': scan_sources}
+
+
+def is_carrier_visible_to_player(state, carrier, player_id, visibility_data=None):
+    if not carrier:
+        return False
+    if carrier['ownerId'] == player_id:
+        return True
+    player = get_player(state, player_id)
+    if not player:
+        return False
+    data = visibility_data or compute_visibility_data(state, player_id)
+    point = carrier_world_position(state, carrier)
+    range_limit = scanning_range(player)
+    for source in data['scanSources']:
+        if distance_to_point(source, point) <= range_limit:
+            return True
+    return False
+
+
 def is_wormhole_link(state, from_id, to_id):
     return any((link['a'] == from_id and link['b'] == to_id) or (link['b'] == from_id and link['a'] == to_id) for link in state['wormholes'])
 
@@ -1822,6 +1911,13 @@ def serialize_state_for_player(state, viewer_player_id):
     snapshot = copy.deepcopy(state)
     order, old_to_new = create_perspective_mapping(len(snapshot['players']), viewer_player_id)
     original_players = copy.deepcopy(snapshot['players'])
+    viewer_visibility = compute_visibility_data(state, viewer_player_id) if is_dark_galaxy_active(state) else None
+    visible_carrier_ids = None
+    if viewer_visibility is not None:
+        visible_carrier_ids = {
+            carrier['id'] for carrier in state['carriers']
+            if is_carrier_visible_to_player(state, carrier, viewer_player_id, viewer_visibility)
+        }
     snapshot['players'] = []
     viewer = original_players[viewer_player_id]
     for new_id, old_id in enumerate(order):
@@ -1839,6 +1935,8 @@ def serialize_state_for_player(state, viewer_player_id):
     for star in snapshot['stars']:
         star['ownerId'] = remap_owner_id(star['ownerId'], old_to_new)
         star['invaderOwnerId'] = remap_owner_id(star['invaderOwnerId'], old_to_new)
+    if visible_carrier_ids is not None:
+        snapshot['carriers'] = [carrier for carrier in snapshot['carriers'] if carrier['id'] in visible_carrier_ids]
     for carrier in snapshot['carriers']:
         carrier['ownerId'] = remap_owner_id(carrier['ownerId'], old_to_new)
     snapshot['selection'] = None

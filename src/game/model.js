@@ -304,7 +304,14 @@ export function normalizeGameState(state) {
 }
 
 export function recomputeCaches(state) {
-  state.visibility = computeVisibility(state, HUMAN_PLAYER_ID);
+  const visibilityData = computeVisibilityData(state, HUMAN_PLAYER_ID);
+  state.visibility = visibilityData.visible;
+  Object.defineProperty(state, "_visibilityScanSources", {
+    value: visibilityData.scanSources,
+    writable: true,
+    configurable: true,
+    enumerable: false
+  });
   for (let index = 0; index < state.players.length; index += 1) {
     state.players[index].stats = computePlayerStats(state, index);
   }
@@ -325,53 +332,86 @@ export function isDarkGalaxyActive(state) {
   return false;
 }
 
-function computeVisibility(state, playerId) {
+function revealVisibleStars(state, point, range, visible, queue) {
+  for (let starIndex = 0; starIndex < state.stars.length; starIndex += 1) {
+    if (distanceToPoint(state.stars[starIndex], point) > range || visible[state.stars[starIndex].id]) {
+      continue;
+    }
+    visible[state.stars[starIndex].id] = true;
+    queue.push(state.stars[starIndex].id);
+  }
+}
+
+function computeVisibilityData(state, playerId) {
   const player = getPlayer(state, playerId);
+  if (!player) {
+    return { visible: {}, scanSources: [] };
+  }
+
   const range = scanningRange(player);
   const visible = {};
+  const scanSources = [];
+  const relayExpanded = {};
+  const wormholeNeighbors = {};
+  const queue = [];
   const alliedIds = [playerId];
+
+  for (let linkIndex = 0; linkIndex < state.wormholes.length; linkIndex += 1) {
+    const link = state.wormholes[linkIndex];
+    wormholeNeighbors[link.a] = wormholeNeighbors[link.a] || [];
+    wormholeNeighbors[link.a].push(link.b);
+    wormholeNeighbors[link.b] = wormholeNeighbors[link.b] || [];
+    wormholeNeighbors[link.b].push(link.a);
+  }
+
   for (let index = 0; index < state.players.length; index += 1) {
     if (index !== playerId && areAllied(state, playerId, index)) {
       alliedIds.push(index);
     }
   }
+
+  function addStarScanSource(starId) {
+    if (relayExpanded[starId]) {
+      return;
+    }
+    const star = getStar(state, starId);
+    if (!star) {
+      return;
+    }
+    relayExpanded[starId] = true;
+    scanSources.push({ x: star.x, y: star.y, z: star.z });
+    revealVisibleStars(state, star, range, visible, queue);
+  }
+
+  function addPointScanSource(point) {
+    scanSources.push({ x: point.x, y: point.y, z: point.z });
+    revealVisibleStars(state, point, range, visible, queue);
+  }
+
   const owned = alliedIds.flatMap((ownerId) => ownedStarsFor(state, ownerId));
   const carriers = alliedIds.flatMap((ownerId) => carriersForOwner(state, ownerId));
 
   for (let ownedIndex = 0; ownedIndex < owned.length; ownedIndex += 1) {
-    visible[owned[ownedIndex].id] = true;
-    for (let starIndex = 0; starIndex < state.stars.length; starIndex += 1) {
-      if (distanceBetweenStars(owned[ownedIndex], state.stars[starIndex]) <= range) {
-        visible[state.stars[starIndex].id] = true;
-      }
-    }
+    addStarScanSource(owned[ownedIndex].id);
   }
 
   for (let carrierIndex = 0; carrierIndex < carriers.length; carrierIndex += 1) {
-    const point = carrierWorldPosition(state, carriers[carrierIndex]);
-    for (let starIndex = 0; starIndex < state.stars.length; starIndex += 1) {
-      if (distanceToPoint(state.stars[starIndex], point) <= range) {
-        visible[state.stars[starIndex].id] = true;
-      }
+    addPointScanSource(carrierWorldPosition(state, carriers[carrierIndex]));
+  }
+
+  for (let queueIndex = 0; queueIndex < queue.length; queueIndex += 1) {
+    const starId = queue[queueIndex];
+    const neighbors = wormholeNeighbors[starId] || [];
+    for (let neighborIndex = 0; neighborIndex < neighbors.length; neighborIndex += 1) {
+      addStarScanSource(neighbors[neighborIndex]);
     }
   }
 
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (let linkIndex = 0; linkIndex < state.wormholes.length; linkIndex += 1) {
-      const link = state.wormholes[linkIndex];
-      if (visible[link.a] && !visible[link.b]) {
-        visible[link.b] = true;
-        changed = true;
-      } else if (visible[link.b] && !visible[link.a]) {
-        visible[link.a] = true;
-        changed = true;
-      }
-    }
-  }
+  return { visible, scanSources };
+}
 
-  return visible;
+function computeVisibility(state, playerId) {
+  return computeVisibilityData(state, playerId).visible;
 }
 
 export function ensureSelectionIsValid(state) {
@@ -804,11 +844,18 @@ export function describeCarrierLocation(state, carrier) {
 }
 
 export function isCarrierVisible(state, carrier) {
-  if (carrier.transit) {
-    const point = carrierWorldPosition(state, carrier);
-    return state.stars.some((star) => state.visibility[star.id] && distanceToPoint(star, point) < 72);
+  if (!carrier) {
+    return false;
   }
-  return !!state.visibility[carrier.dockedStarId];
+  if (carrier.ownerId === HUMAN_PLAYER_ID) {
+    return true;
+  }
+  const scanSources = Array.isArray(state._visibilityScanSources)
+    ? state._visibilityScanSources
+    : computeVisibilityData(state, HUMAN_PLAYER_ID).scanSources;
+  const point = carrierWorldPosition(state, carrier);
+  const range = scanningRange(getPlayer(state, HUMAN_PLAYER_ID));
+  return scanSources.some((source) => distanceToPoint(source, point) <= range);
 }
 
 export function naturalResourcesValue(star) {

@@ -171,7 +171,12 @@ function drawWormholes(ctx, camera) {
 }
 
 function drawRoutes(ctx, camera) {
+  const darkGalaxyActive = isDarkGalaxyActive(app.state);
   app.state.carriers.forEach((carrier) => {
+    const visible = carrier.ownerId === HUMAN_PLAYER_ID || isCarrierVisible(app.state, carrier);
+    if (darkGalaxyActive && !visible) {
+      return;
+    }
     const points = carrierRouteWorldPoints(app.state, carrier).map((point) => projectPoint(camera, point)).filter(Boolean);
     if (points.length < 2) {
       return;
@@ -267,6 +272,7 @@ function drawStarStrengthMeter(ctx, x, y, ships, color) {
 }
 
 function drawCarriers(ctx, camera) {
+  const darkGalaxyActive = isDarkGalaxyActive(app.state);
   const entries = app.state.carriers
     .map((carrier) => ({ carrier, projected: projectPoint(camera, carrierWorldPosition(app.state, carrier)) }))
     .filter((entry) => !!entry.projected)
@@ -278,6 +284,9 @@ function drawCarriers(ctx, camera) {
     const owner = getPlayer(app.state, carrier.ownerId);
     const size = 6 + Math.min(6, carrier.ships * 0.3);
     const visible = carrier.ownerId === HUMAN_PLAYER_ID || isCarrierVisible(app.state, carrier);
+    if (darkGalaxyActive && !visible) {
+      return;
+    }
 
     ctx.save();
     ctx.globalAlpha = visible ? 0.96 : 0.14;
