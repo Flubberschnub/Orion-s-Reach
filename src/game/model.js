@@ -638,6 +638,41 @@ export function isHostile(state, firstId, secondId) {
   return getPlayer(state, firstId).relations[secondId] === "war";
 }
 
+export function carrierCurrentEtaHours(state, carrier) {
+  if (!carrier) {
+    return null;
+  }
+  if (carrier.transit) {
+    return carrier.transit.hoursRemaining;
+  }
+  if (carrier.dockedStarId === null || !carrier.route.length) {
+    return null;
+  }
+  return travelHours(state, carrier.ownerId, carrier.dockedStarId, getWaypointStarId(carrier.route[0]));
+}
+
+export function carrierFinalEtaHours(state, carrier) {
+  if (!carrier) {
+    return null;
+  }
+
+  const hasQueuedRoute = !!carrier.route.length;
+  if (!carrier.transit && (carrier.dockedStarId === null || !hasQueuedRoute)) {
+    return null;
+  }
+
+  let total = carrier.transit ? carrier.transit.hoursRemaining : 0;
+  let originId = carrier.transit ? carrier.transit.toStarId : carrier.dockedStarId;
+
+  for (let index = 0; index < carrier.route.length; index += 1) {
+    const waypointId = getWaypointStarId(carrier.route[index]);
+    total += travelHours(state, carrier.ownerId, originId, waypointId);
+    originId = waypointId;
+  }
+
+  return total;
+}
+
 export function describeCarrierLocation(state, carrier) {
   if (carrier.transit) {
     return getStar(state, carrier.transit.fromStarId).name + " -> " + getStar(state, carrier.transit.toStarId).name + " (" + carrier.transit.hoursRemaining + "h)";

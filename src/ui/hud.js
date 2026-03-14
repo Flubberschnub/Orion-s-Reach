@@ -12,6 +12,8 @@ import {
   carriersForOwner,
   computePlayerStats,
   computePower,
+  carrierCurrentEtaHours,
+  carrierFinalEtaHours,
   describeCarrierLocation,
   describeWaypointOrder,
   dockedCarriersAtStar,
@@ -238,12 +240,18 @@ function renderStarSelection(star) {
   ].join("");
 }
 
+function formatCarrierEta(hours) {
+  return hours === null ? "Ready" : hours + "h";
+}
+
 function renderCarrierSelection(carrier) {
   if (!carrier) {
     return "";
   }
 
   const owner = getPlayer(app.state, carrier.ownerId);
+  const currentEta = carrierCurrentEtaHours(app.state, carrier);
+  const finalEta = carrierFinalEtaHours(app.state, carrier);
   const dockedStar = carrier.dockedStarId !== null ? getStar(app.state, carrier.dockedStarId) : null;
   const routeDraft = getRouteOrderDraft(carrier.id);
   const routeEntries = carrier.route.map((waypoint) => {
@@ -262,7 +270,8 @@ function renderCarrierSelection(carrier) {
     '<div class="metrics-grid compact-metrics-grid">',
     metricBlock("Ships", carrier.ships),
     metricBlock("Status", carrier.transit ? "Transit" : "Docked"),
-    metricBlock("ETA", carrier.transit ? carrier.transit.hoursRemaining + "h" : "Ready"),
+    metricBlock("ETA Next", formatCarrierEta(currentEta)),
+    metricBlock("ETA Final", formatCarrierEta(finalEta)),
     metricBlock("Route", routeEntries.length ? routeEntries.length + " hops" : "None"),
     '</div>',
     carrier.ownerId === HUMAN_PLAYER_ID ? '<div class="action-grid compact-action-grid">' +
