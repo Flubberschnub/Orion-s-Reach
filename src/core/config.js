@@ -7,7 +7,7 @@ export const HUMAN_PLAYER_ID = 0;
 
 export const TECHS = [
   { id: "weapons", name: "Weapons", description: "Increases combat damage dealt by every firing ship." },
-  { id: "propulsion", name: "Propulsion", description: "Extends hyperspace range and shortens travel times." },
+  { id: "propulsion", name: "Propulsion", description: "Extends hyperspace range and speeds up warp-gate travel between gated stars." },
   { id: "scanning", name: "Scanning", description: "Expands sensor range around stars and moving carriers." },
   { id: "terraforming", name: "Terraforming", description: "Reduces infrastructure upgrade costs across your empire." },
   { id: "experimentation", name: "Experimentation", description: "Improves research generated across your empire every tick." },

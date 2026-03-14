@@ -536,9 +536,9 @@ export function travelHours(state, ownerId, fromId, toId) {
   if (isWormholeLink(state, fromId, toId)) {
     return 1;
   }
-  let speed = 26 + getPlayer(state, ownerId).tech.propulsion * 8;
+  let speed = 26;
   if (from.gate && to.gate) {
-    speed *= 2.6;
+    speed = (26 + getPlayer(state, ownerId).tech.propulsion * 8) * 2.6;
   }
   return Math.max(1, Math.ceil(distanceBetweenStars(from, to) / speed));
 }
