@@ -22,7 +22,7 @@ import {
   getCarrier,
   getPlayer,
   getStar,
-  getWaypointOrder,
+  normalizeWaypointOrder,
   getWaypointStarId,
   isHostile,
   ownedStarsFor,
@@ -53,6 +53,7 @@ export function advanceGameHour(state) {
 
   advanceCarriers(state);
   resolveAllBattles(state);
+  resumeInterruptedCarrierRoutes(state);
   resolveResearchTick(state);
   resolveShipProductionTick(state);
 
@@ -118,6 +119,12 @@ function advanceCarriers(state) {
           launchCarrierIfPossible(state, carrier);
         }
       });
+    } else {
+      arrivals.forEach((carrier) => {
+        if (carrier.dockedStarId === star.id && carrier.route.length) {
+          carrier.resumeRouteAfterCombat = true;
+        }
+      });
     }
   });
 }
@@ -125,7 +132,7 @@ function advanceCarriers(state) {
 function arriveCarrier(state, carrier) {
   const transit = carrier.transit;
   const destination = getStar(state, transit.toStarId);
-  const arrivalOrder = getWaypointOrder(transit.order);
+  const arrivalOrder = normalizeWaypointOrder(transit.order);
   carrier.transit = null;
   carrier.dockedStarId = destination.id;
 
@@ -190,6 +197,35 @@ export function resolveAllBattles(state) {
     if (starHasCombat(state, state.stars[index])) {
       resolveBattleAtStar(state, state.stars[index]);
     }
+  }
+}
+
+function resumeInterruptedCarrierRoutes(state) {
+  for (let index = 0; index < state.carriers.length; index += 1) {
+    const carrier = state.carriers[index];
+    if (!carrier.resumeRouteAfterCombat) {
+      continue;
+    }
+    if (carrier.transit || carrier.dockedStarId === null || !carrier.route.length) {
+      if (!carrier.route.length) {
+        carrier.resumeRouteAfterCombat = false;
+      }
+      continue;
+    }
+
+    const star = getStar(state, carrier.dockedStarId);
+    if (!star) {
+      carrier.resumeRouteAfterCombat = false;
+      continue;
+    }
+    if (starHasCombat(state, star)) {
+      continue;
+    }
+    if (star.ownerId !== carrier.ownerId) {
+      carrier.resumeRouteAfterCombat = false;
+      continue;
+    }
+    launchCarrierIfPossible(state, carrier);
   }
 }
 

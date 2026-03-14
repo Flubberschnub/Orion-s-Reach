@@ -223,7 +223,8 @@ function createStartingCarriers(state) {
       ships: 8,
       dockedStarId: state.players[index].homeStarId,
       transit: null,
-      route: []
+      route: [],
+      resumeRouteAfterCombat: false
     });
     getStar(state, state.players[index].homeStarId).ships -= 8;
   }
@@ -282,6 +283,7 @@ export function normalizeGameState(state) {
 
   state.carriers.forEach((carrier) => {
     carrier.route = normalizeRoute(carrier.route);
+    carrier.resumeRouteAfterCombat = !!carrier.resumeRouteAfterCombat;
     if (carrier.transit) {
       carrier.transit.order = normalizeWaypointOrder(carrier.transit.order);
       carrier.transit.finalTickDistance = carrier.transit.finalTickDistance || 0;

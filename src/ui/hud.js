@@ -53,6 +53,7 @@ export function renderHud() {
   const state = app.state;
   const human = getPlayer(state, HUMAN_PLAYER_ID);
   const freezePanels = !app.ui.forceSelectionRender && shouldFreezePanelRenders(focusSnapshot);
+  const freezeInfra = !app.ui.forceSelectionRender && shouldFreezeInfraRender(focusSnapshot);
 
   app.dom.clockLabel.textContent = formatClock(state.clockHours);
   app.dom.creditsLabel.textContent = String(human.credits);
@@ -62,8 +63,6 @@ export function renderHud() {
   renderChromeLayout();
   updateSpeedButtons();
   if (!freezePanels) {
-    renderEmpireSummary();
-    renderOwnedLists();
     renderSelection();
     renderTabs();
   }
@@ -71,6 +70,7 @@ export function renderHud() {
   app.dom.waypointBanner.classList.toggle("hidden", app.ui.routeModeCarrierId === null);
   app.dom.helpOverlay.classList.toggle("hidden", !app.ui.overlayHelpOpen);
   app.dom.helpOverlay.setAttribute("aria-hidden", app.ui.overlayHelpOpen ? "false" : "true");
+  renderInfraOverlay(freezeInfra);
   renderStatsOverlay();
   app.ui.forceSelectionRender = false;
   restoreFocusedField(focusSnapshot);
@@ -78,21 +78,15 @@ export function renderHud() {
 
 function renderChromeLayout() {
   const layout = app.ui.layout;
-  const bottomState = layout.bottomCollapsed ? "collapsed" : layout.bottomExpanded ? "expanded" : "open";
 
   app.dom.appShell.dataset.leftPanel = layout.leftCollapsed ? "collapsed" : "open";
   app.dom.appShell.dataset.rightPanel = layout.rightCollapsed ? "collapsed" : "open";
-  app.dom.appShell.dataset.bottomPanel = bottomState;
 
   app.dom.leftPanel.setAttribute("aria-expanded", layout.leftCollapsed ? "false" : "true");
   app.dom.rightPanel.setAttribute("aria-expanded", layout.rightCollapsed ? "false" : "true");
-  app.dom.bottomPanel.setAttribute("aria-expanded", layout.bottomCollapsed ? "false" : "true");
 
   app.dom.leftPanelToggleBtn.textContent = layout.leftCollapsed ? "Open" : "Collapse";
   app.dom.rightPanelToggleBtn.textContent = layout.rightCollapsed ? "Open" : "Collapse";
-  app.dom.bottomPanelToggleBtn.textContent = layout.bottomCollapsed ? "Open" : "Collapse";
-  app.dom.bottomPanelExpandBtn.textContent = layout.bottomExpanded ? "Compact" : "Expand";
-  app.dom.bottomPanelExpandBtn.disabled = layout.bottomCollapsed;
 }
 
 function updateSpeedButtons() {
@@ -118,7 +112,9 @@ function captureFocusedField() {
     withinSelection: app.dom.selectionContent.contains(active),
     selectionKey: selectionStateKey(app.state.selection),
     withinTab: app.dom.tabContent.contains(active),
-    activeTab: app.ui.activeTab
+    activeTab: app.ui.activeTab,
+    withinInfra: app.dom.infraContent.contains(active),
+    overlayInfraOpen: app.ui.overlayInfraOpen
   };
 }
 
@@ -133,10 +129,10 @@ function restoreFocusedField(snapshot) {
   if (document.activeElement === field) {
     return;
   }
-  if (document.activeElement !== field && snapshot.value !== undefined) {
+  if (snapshot.value !== undefined) {
     field.value = snapshot.value;
   }
-  if (document.activeElement !== field && typeof field.focus === "function") {
+  if (typeof field.focus === "function") {
     field.focus({ preventScroll: true });
   }
   if (document.activeElement !== field) {
@@ -146,7 +142,7 @@ function restoreFocusedField(snapshot) {
     try {
       field.setSelectionRange(snapshot.start, snapshot.end);
     } catch (error) {
-      // Number inputs can reject selection ranges in some browsers.
+      // Some field types reject selection ranges.
     }
   }
 }
@@ -163,6 +159,16 @@ function shouldFreezeSelectionRender(snapshot) {
 
 function shouldFreezePanelRenders(snapshot) {
   return shouldFreezeSelectionRender(snapshot) || shouldFreezeTabRender(snapshot);
+}
+
+function shouldFreezeInfraRender(snapshot) {
+  if (!snapshot || !snapshot.withinInfra) {
+    return false;
+  }
+  if (!snapshot.overlayInfraOpen || !app.ui.overlayInfraOpen) {
+    return false;
+  }
+  return !!document.getElementById(snapshot.id);
 }
 
 function selectionStateKey(selection) {
@@ -182,47 +188,9 @@ function shouldFreezeTabRender(snapshot) {
   return !!document.getElementById(snapshot.id);
 }
 
-function renderEmpireSummary() {
-  const human = getPlayer(app.state, HUMAN_PLAYER_ID);
-  const stats = human.stats;
-  app.dom.empireSummary.innerHTML = [
-    metricCard("Stars", stats.stars),
-    metricCard("Ships", stats.ships),
-    metricCard("Carriers", stats.carriers),
-    metricCard("Power", computePower(app.state, HUMAN_PLAYER_ID)),
-    metricCard("Income", stats.economy + " econ"),
-    metricCard("Industry", stats.industry),
-    metricCard("Science", stats.science),
-    metricCard("Ships/tick", formatRate(shipsProducedPerTick(human, stats)))
-  ].join("");
-}
-
-function renderOwnedLists() {
-  const stars = ownedStarsFor(app.state, HUMAN_PLAYER_ID).slice().sort((first, second) => first.name.localeCompare(second.name));
-  const carriers = carriersForOwner(app.state, HUMAN_PLAYER_ID).slice().sort((first, second) => first.name.localeCompare(second.name));
-
-  app.dom.ownedStarCount.textContent = String(stars.length);
-  app.dom.carrierCount.textContent = String(carriers.length);
-
-  app.dom.ownedStarsList.innerHTML = stars.map((star) => {
-    const localStrength = totalDefendingShipsAtStar(app.state, star);
-    return '<button class="list-btn" data-action="select-star" data-id="' + star.id + '">' +
-      "<strong>" + escapeHtml(star.name) + '</strong>' +
-      '<span class="meta">' + localStrength + " strength - E" + star.economy + " I" + star.industry + " S" + star.science + "</span>" +
-      "</button>";
-  }).join("");
-
-  app.dom.carrierList.innerHTML = carriers.map((carrier) => {
-    return '<button class="list-btn" data-action="select-carrier" data-id="' + carrier.id + '">' +
-      "<strong>" + escapeHtml(carrier.name) + '</strong>' +
-      '<span class="meta">' + carrier.ships + " ships - " + escapeHtml(describeCarrierLocation(app.state, carrier)) + "</span>" +
-      "</button>";
-  }).join("");
-}
-
 function renderSelection() {
   if (!app.state.selection) {
-    app.dom.selectionContent.innerHTML = '<div class="selection-card"><strong class="selection-title">No selection</strong><div class="selection-meta">Tap a star or carrier on the map to inspect it.</div></div>';
+    app.dom.selectionContent.innerHTML = '<div class="selection-card compact-card"><strong class="selection-title">No selection</strong><div class="selection-meta">Tap a star or carrier on the map to inspect it.</div></div>';
     return;
   }
   if (app.state.selection.type === "star") {
@@ -240,32 +208,32 @@ function renderStarSelection(star) {
   const resourcePlayer = owner || human;
   const actions = canManage
     ? [
-      actionButton("upgrade-star", "Economy +" + upgradeCost(star, "economy", human), { id: star.id, field: "economy" }, canUpgradeStar(human, star, "economy")),
-      actionButton("upgrade-star", "Industry +" + upgradeCost(star, "industry", human), { id: star.id, field: "industry" }, canUpgradeStar(human, star, "industry")),
-      actionButton("upgrade-star", "Science +" + upgradeCost(star, "science", human), { id: star.id, field: "science" }, canUpgradeStar(human, star, "science")),
-      actionButton("build-gate", star.gate ? "Gate Online" : "Warp Gate " + gateCost(human), { id: star.id }, !star.gate),
-      actionButton("build-carrier", "New Carrier " + carrierCost(), { id: star.id }, true)
+      actionButton("upgrade-star", "Eco +" + upgradeCost(star, "economy", human), { id: star.id, field: "economy" }, canUpgradeStar(human, star, "economy")),
+      actionButton("upgrade-star", "Ind +" + upgradeCost(star, "industry", human), { id: star.id, field: "industry" }, canUpgradeStar(human, star, "industry")),
+      actionButton("upgrade-star", "Sci +" + upgradeCost(star, "science", human), { id: star.id, field: "science" }, canUpgradeStar(human, star, "science")),
+      actionButton("build-gate", star.gate ? "Gate On" : "Gate " + gateCost(human), { id: star.id }, !star.gate),
+      actionButton("build-carrier", "Carrier " + carrierCost(), { id: star.id }, true)
     ].join("")
     : "";
 
   return [
-    '<div class="selection-card">',
+    '<div class="selection-card compact-card">',
     '<div class="selection-title">' + escapeHtml(star.name) + '</div>',
     '<div class="selection-meta">' + (owner ? escapeHtml(owner.name) : "Unclaimed") + (star.gate ? " - Warp gate" : " - No gate") + '</div>',
-    '<div class="metrics-grid">',
+    '<div class="metrics-grid compact-metrics-grid">',
     metricBlock("Ships", totalDefendingShipsAtStar(app.state, star)),
     metricBlock("Owner", owner ? owner.name.split(" ")[0] : "Neutral"),
-    metricBlock("Natural State", naturalResourcesValue(star)),
-    metricBlock("Effective Resources", effectiveNaturalResources(star, resourcePlayer)),
+    metricBlock("Natural", naturalResourcesValue(star)),
+    metricBlock("Eff. Res", effectiveNaturalResources(star, resourcePlayer)),
     metricBlock("Economy", star.economy),
     metricBlock("Industry", star.industry),
     metricBlock("Science", star.science),
     metricBlock("Conflict", describeStarConflict(app.state, star)),
     '</div>',
-    canManage ? '<div class="action-grid">' + actions + '</div>' : '',
-    dockedCarriers.length ? '<div class="mini-list"><span class="small-print">Docked carriers</span>' + dockedCarriers.map((carrier) => {
-      return '<button class="list-btn" data-action="select-carrier" data-id="' + carrier.id + '"><strong>' + escapeHtml(carrier.name) + '</strong><span class="meta">' + carrier.ships + ' ships</span></button>';
-    }).join("") + '</div>' : '<div class="selection-meta">No carriers docked here.</div>',
+    canManage ? '<div class="action-grid compact-action-grid">' + actions + '</div>' : '',
+    dockedCarriers.length ? renderMiniList("Docked carriers", dockedCarriers.map((carrier) => {
+      return '<button class="list-btn compact-list-btn" data-action="select-carrier" data-id="' + carrier.id + '"><strong>' + escapeHtml(carrier.name) + '</strong><span class="meta">' + carrier.ships + ' ships</span></button>';
+    }).join("")) : '<div class="selection-meta">No carriers docked here.</div>',
     '</div>'
   ].join("");
 }
@@ -288,56 +256,56 @@ function renderCarrierSelection(carrier) {
   });
 
   return [
-    '<div class="selection-card">',
+    '<div class="selection-card compact-card">',
     '<div class="selection-title">' + escapeHtml(carrier.name) + '</div>',
     '<div class="selection-meta">' + escapeHtml(owner.name) + ' - ' + escapeHtml(describeCarrierLocation(app.state, carrier)) + '</div>',
-    '<div class="metrics-grid">',
+    '<div class="metrics-grid compact-metrics-grid">',
     metricBlock("Ships", carrier.ships),
-    metricBlock("Status", carrier.transit ? "In transit" : "Docked"),
+    metricBlock("Status", carrier.transit ? "Transit" : "Docked"),
     metricBlock("ETA", carrier.transit ? carrier.transit.hoursRemaining + "h" : "Ready"),
     metricBlock("Route", routeEntries.length ? routeEntries.length + " hops" : "None"),
     '</div>',
-    carrier.ownerId === HUMAN_PLAYER_ID ? '<div class="action-grid">' +
-      actionButton("transfer-ships", "+5 Ships", { id: carrier.id, amount: 5 }, !!dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID) +
-      actionButton("transfer-ships", "-5 Ships", { id: carrier.id, amount: -5 }, !!dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID && carrier.ships > 0) +
+    carrier.ownerId === HUMAN_PLAYER_ID ? '<div class="action-grid compact-action-grid">' +
+      actionButton("transfer-ships", "+5", { id: carrier.id, amount: 5 }, !!dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID) +
+      actionButton("transfer-ships", "-5", { id: carrier.id, amount: -5 }, !!dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID && carrier.ships > 0) +
       actionButton("toggle-route", app.ui.routeModeCarrierId === carrier.id ? "Stop Queue" : "Queue Route", { id: carrier.id }, !carrier.transit) +
       actionButton("launch-carrier", "Launch", { id: carrier.id }, !carrier.transit && carrier.route.length > 0) +
       actionButton("clear-route", "Clear Route", { id: carrier.id }, carrier.route.length > 0 || carrier.transit) +
       '</div>' : '',
     dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID ? [
-      '<div class="selection-card">',
+      '<div class="selection-card nested-card">',
       '<strong class="selection-title">Transfer Control</strong>',
       '<div class="selection-meta">Set either side to an exact value and the ships will move automatically.</div>',
-      '<div class="route-order-grid">',
+      '<div class="route-order-grid compact-form-grid">',
       '<label class="field-stack"><span class="small-print">Carrier ships</span><input class="field-input" data-field="carrier-target" data-id="' + carrier.id + '" id="carrierTarget-' + carrier.id + '" type="number" min="0" step="1" value="' + carrier.ships + '"></label>',
       '<button class="action-btn primary" data-action="set-transfer-target" data-id="' + carrier.id + '" data-target="carrier">Set Carrier</button>',
       '<label class="field-stack"><span class="small-print">Planet ships</span><input class="field-input" data-field="star-target" data-id="' + carrier.id + '" id="starTarget-' + carrier.id + '" type="number" min="0" step="1" value="' + dockedStar.ships + '"></label>',
       '<button class="action-btn primary" data-action="set-transfer-target" data-id="' + carrier.id + '" data-target="star">Set Planet</button>',
-      '<button class="action-btn primary" data-action="transfer-all" data-id="' + carrier.id + '" data-target="carrier">All to Carrier</button>',
-      '<button class="action-btn primary" data-action="transfer-all" data-id="' + carrier.id + '" data-target="star">All to Planet</button>',
+      '<button class="action-btn" data-action="transfer-all" data-id="' + carrier.id + '" data-target="carrier">All to Carrier</button>',
+      '<button class="action-btn" data-action="transfer-all" data-id="' + carrier.id + '" data-target="star">All to Planet</button>',
       '</div>',
       '</div>'
     ].join("") : '',
     carrier.ownerId === HUMAN_PLAYER_ID ? [
-      '<div class="selection-card">',
+      '<div class="selection-card nested-card">',
       '<strong class="selection-title">New Waypoint Default</strong>',
-      '<div class="selection-meta">While queue mode is active, each tapped star starts with this order. You can edit every queued waypoint below.</div>',
-      '<div class="route-order-grid">',
+      '<div class="selection-meta">Queue mode uses this order for each new star you tap.</div>',
+      '<div class="route-order-grid compact-form-grid">',
       '<label class="field-stack"><span class="small-print">Action</span><select class="field-input" data-field="waypoint-order-type" data-id="' + carrier.id + '" id="waypointOrderType-' + carrier.id + '">' + renderWaypointOrderOptions(routeDraft.type) + '</select></label>',
       '<label class="field-stack"><span class="small-print">Amount</span><input class="field-input" data-field="waypoint-order-amount" data-id="' + carrier.id + '" id="waypointOrderAmount-' + carrier.id + '" type="number" min="0" step="1" value="' + routeDraft.amount + '"' + (waypointOrderUsesAmount(routeDraft.type) ? '' : ' disabled') + '></label>',
-      '<div class="selection-meta route-note">Use the amount field for specific drop, collect, and garrison orders.</div>',
+      '<div class="selection-meta route-note">Use amount for drop, collect, and garrison orders.</div>',
       '</div>',
       '</div>'
     ].join("") : '',
-    routeEntries.length ? '<div class="route-list"><span class="small-print">Queued waypoints</span>' + routeEntries.map((entry, index) => {
+    routeEntries.length ? renderMiniList("Queued waypoints", routeEntries.map((entry, index) => {
       return [
-        '<div class="selection-card route-waypoint-card">',
+        '<div class="selection-card nested-card route-waypoint-card">',
         '<div class="route-waypoint-header">',
         '<div><strong>' + (index + 1) + '. ' + escapeHtml(entry.name) + '</strong><span class="selection-meta">' + escapeHtml(describeWaypointOrder(entry.order)) + '</span></div>',
         carrier.ownerId === HUMAN_PLAYER_ID ? '<button class="micro-btn" data-action="remove-waypoint" data-id="' + carrier.id + '" data-index="' + index + '">Remove</button>' : '',
         '</div>',
         carrier.ownerId === HUMAN_PLAYER_ID ? [
-          '<div class="route-order-grid">',
+          '<div class="route-order-grid compact-form-grid">',
           '<label class="field-stack"><span class="small-print">Action</span><select class="field-input" data-field="route-waypoint-type" data-id="' + carrier.id + '" data-index="' + index + '" id="routeWaypointType-' + carrier.id + '-' + index + '">' + renderWaypointOrderOptions(entry.order.type) + '</select></label>',
           '<label class="field-stack"><span class="small-print">Amount</span><input class="field-input" data-field="route-waypoint-amount" data-id="' + carrier.id + '" data-index="' + index + '" id="routeWaypointAmount-' + carrier.id + '-' + index + '" type="number" min="0" step="1" value="' + entry.order.amount + '"' + (waypointOrderUsesAmount(entry.order.type) ? '' : ' disabled') + '></label>',
           '<div class="selection-meta route-note">Waypoint ' + (index + 1) + ' is set to ' + escapeHtml(describeWaypointOrder(entry.order)) + '.</div>',
@@ -345,10 +313,22 @@ function renderCarrierSelection(carrier) {
         ].join("") : '',
         '</div>'
       ].join("");
-    }).join("") + '</div>' : '<div class="selection-meta">No queued waypoints.</div>',
+    }).join("")) : '<div class="selection-meta">No queued waypoints.</div>',
     dockedStar && dockedStar.ownerId === HUMAN_PLAYER_ID ? '<div class="selection-meta">Docked at ' + escapeHtml(dockedStar.name) + '. Transfer ships, set a waypoint order, then queue the route.</div>' : '',
     '</div>'
   ].join("");
+}
+
+function renderInfraOverlay(freezeContent) {
+  app.dom.infraOverlay.classList.toggle("hidden", !app.ui.overlayInfraOpen);
+  app.dom.infraOverlay.setAttribute("aria-hidden", app.ui.overlayInfraOpen ? "false" : "true");
+  if (!app.ui.overlayInfraOpen) {
+    return;
+  }
+  if (freezeContent) {
+    return;
+  }
+  app.dom.infraContent.innerHTML = renderEmpireBatchUpgradePanel(getPlayer(app.state, HUMAN_PLAYER_ID));
 }
 
 function renderStatsOverlay() {
@@ -381,12 +361,12 @@ function renderEmpireStatsCard(player) {
   const researchCycle = researchProducedPerCycle(player, stats);
   const researchTick = researchProducedPerTick(player, stats);
   return [
-    '<div class="selection-card empire-stats-card">',
+    '<div class="selection-card compact-card empire-stats-card">',
     '<div class="empire-stats-header">',
     '<div class="empire-stats-title"><span class="empire-color-chip" style="background:' + escapeHtml(player.color) + '; box-shadow: 0 0 0 1px ' + escapeHtml(hexToRgba(player.color, 0.32)) + ';"></span><div><strong>' + escapeHtml(player.name) + '</strong><span class="selection-meta">' + (player.defeated ? 'Defeated' : 'Operational') + ' - ' + escapeHtml(describeResearchPlan(player)) + '</span></div></div>',
     '<span class="pill-tag">' + computePower(app.state, player.id) + ' pts</span>',
     '</div>',
-    '<div class="metrics-grid">',
+    '<div class="metrics-grid compact-metrics-grid">',
     metricBlock("Stars", stats.stars),
     metricBlock("Ships", stats.ships),
     metricBlock("Carriers", stats.carriers),
@@ -411,7 +391,9 @@ function renderTabs() {
     buttons[index].classList.toggle("active", buttons[index].dataset.tab === app.ui.activeTab);
   }
 
-  if (app.ui.activeTab === "overview") {
+  if (app.ui.activeTab === "empire") {
+    renderEmpireTab();
+  } else if (app.ui.activeTab === "overview") {
     renderOverviewTab();
   } else if (app.ui.activeTab === "tech") {
     renderTechTab();
@@ -424,22 +406,51 @@ function renderTabs() {
   }
 }
 
+function renderEmpireTab() {
+  const human = getPlayer(app.state, HUMAN_PLAYER_ID);
+  const stats = human.stats;
+  const stars = ownedStarsFor(app.state, HUMAN_PLAYER_ID).slice().sort((first, second) => first.name.localeCompare(second.name));
+  const carriers = carriersForOwner(app.state, HUMAN_PLAYER_ID).slice().sort((first, second) => first.name.localeCompare(second.name));
+
+  app.dom.tabContent.innerHTML = [
+    '<div class="summary-grid compact-summary-grid">',
+    metricCard("Stars", stats.stars),
+    metricCard("Ships", stats.ships),
+    metricCard("Carriers", stats.carriers),
+    metricCard("Power", computePower(app.state, HUMAN_PLAYER_ID)),
+    metricCard("Income", stats.economy + ' econ'),
+    metricCard("Industry", stats.industry),
+    metricCard("Science", stats.science),
+    metricCard("Ships/tick", formatRate(shipsProducedPerTick(human, stats))),
+    '</div>',
+    renderCompactSection("Owned Stars", stars.length, stars.length ? stars.map((star) => {
+      const localStrength = totalDefendingShipsAtStar(app.state, star);
+      return '<button class="list-btn compact-list-btn" data-action="select-star" data-id="' + star.id + '"><strong>' + escapeHtml(star.name) + '</strong><span class="meta">' + localStrength + ' str | E' + star.economy + ' I' + star.industry + ' S' + star.science + ' | R' + naturalResourcesValue(star) + '</span></button>';
+    }).join("") : '<div class="selection-meta">No stars controlled.</div>'),
+    renderCompactSection("Carriers", carriers.length, carriers.length ? carriers.map((carrier) => {
+      return '<button class="list-btn compact-list-btn" data-action="select-carrier" data-id="' + carrier.id + '"><strong>' + escapeHtml(carrier.name) + '</strong><span class="meta">' + carrier.ships + ' ships | ' + escapeHtml(describeCarrierLocation(app.state, carrier)) + '</span></button>';
+    }).join("") : '<div class="selection-meta">No carriers commissioned.</div>')
+  ].join("");
+}
+
 function renderOverviewTab() {
   const human = getPlayer(app.state, HUMAN_PLAYER_ID);
   const humanStats = human.stats;
   app.dom.tabContent.innerHTML = [
-    '<div class="intel-grid">' +
+    '<div class="intel-grid compact-intel-grid">' +
       intelCard("Cycle", app.state.productionCountdown + 'h to credits') +
       intelCard("Ships", formatRate(shipsProducedPerTick(human, humanStats)) + ' / tick') +
       intelCard("Range", hyperspaceRange(human)) +
       intelCard("Scan", scanningRange(human)) +
       intelCard("Research", describeResearchPlan(human)) +
     '</div>',
-    renderEmpireBatchUpgradePanel(human),
-    '<div class="selection-card"><strong class="selection-title">Situation</strong><div class="selection-meta">You control ' + humanStats.stars + ' stars with ' + humanStats.ships + ' ships total. Ships now build continuously every hour, banking lands on the 24-hour cycle, and fast expansion still wins openings.</div></div>',
-    '<div class="selection-card"><strong class="selection-title">Recent Orders</strong>' +
-      app.state.messages.slice(0, 4).map((entry) => {
-        return '<div class="log-entry"><div class="log-time">' + escapeHtml(formatClock(entry.hour)) + '</div><div>' + escapeHtml(entry.text) + '</div></div>';
+    '<div class="selection-card compact-card">' +
+      '<div class="panel-heading compact-inline-heading"><span>Operations</span><div class="panel-tools"><button class="micro-btn" data-action="open-infra">Infrastructure</button></div></div>' +
+      '<div class="selection-meta">You control ' + humanStats.stars + ' stars with ' + humanStats.ships + ' ships total. Use the infrastructure popup for empire-wide spending without keeping that panel on screen.</div>' +
+    '</div>',
+    '<div class="selection-card compact-card"><strong class="selection-title">Recent Orders</strong>' +
+      app.state.messages.slice(0, 6).map((entry) => {
+        return '<div class="log-entry compact-log-entry"><div class="log-time">' + escapeHtml(formatClock(entry.hour)) + '</div><div>' + escapeHtml(entry.text) + '</div></div>';
       }).join("") +
     '</div>'
   ].join("");
@@ -448,14 +459,14 @@ function renderOverviewTab() {
 function renderEmpireBatchUpgradePanel(human) {
   const budgetValue = escapeHtml(app.ui.empireBatchUpgradeBudget || "100");
   return [
-    '<div class="selection-card">',
+    '<div class="selection-card compact-card">',
     '<strong class="selection-title">Empire Infrastructure</strong>',
     '<div class="selection-meta">Enter a credit budget, then buy the cheapest available points across all owned stars for the infrastructure type you choose.</div>',
-    '<div class="route-order-grid">',
+    '<div class="route-order-grid compact-form-grid">',
     '<label class="field-stack grid-span-full"><span class="small-print">Spend up to</span><input class="field-input" data-field="empire-batch-upgrade-budget" id="empireBatchUpgradeBudget" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="' + budgetValue + '"></label>',
     '<div class="selection-meta grid-span-full">Current cheapest: Economy ' + cheapestEmpireUpgradeCost(human, "economy") + ' | Industry ' + cheapestEmpireUpgradeCost(human, "industry") + ' | Science ' + cheapestEmpireUpgradeCost(human, "science") + '.</div>',
     '</div>',
-    '<div class="action-grid">',
+    '<div class="action-grid compact-action-grid">',
     actionButton("batch-upgrade-empire", "Batch Economy", { field: "economy" }, true),
     actionButton("batch-upgrade-empire", "Batch Industry", { field: "industry" }, true),
     actionButton("batch-upgrade-empire", "Batch Science", { field: "science" }, true),
@@ -473,7 +484,7 @@ function cheapestEmpireUpgradeCost(human, field) {
       bestCost = cost;
     }
   }
-  return isFinite(bestCost) ? String(bestCost) : 'n/a';
+  return isFinite(bestCost) ? String(bestCost) : "n/a";
 }
 
 function renderTechTab() {
@@ -482,7 +493,7 @@ function renderTechTab() {
   const researchPerTick = researchProducedPerTick(player, stats);
   const researchPerCycle = researchProducedPerCycle(player, stats);
   app.dom.tabContent.innerHTML = [
-    '<div class="selection-card"><strong class="selection-title">Research Control</strong><div class="selection-meta">Active: ' + escapeHtml(titleCase(player.researchFocus)) + ' - Next queued: ' + escapeHtml(player.queuedResearchFocus ? titleCase(player.queuedResearchFocus) : 'None') + '</div><div class="selection-meta">Rate: ' + escapeHtml(formatRate(researchPerTick)) + ' / tick - ' + escapeHtml(formatRate(researchPerCycle)) + ' / cycle</div></div>',
+    '<div class="selection-card compact-card"><strong class="selection-title">Research Control</strong><div class="selection-meta">Active: ' + escapeHtml(titleCase(player.researchFocus)) + ' - Next queued: ' + escapeHtml(player.queuedResearchFocus ? titleCase(player.queuedResearchFocus) : 'None') + '</div><div class="selection-meta">Rate: ' + escapeHtml(formatRate(researchPerTick)) + ' / tick - ' + escapeHtml(formatRate(researchPerCycle)) + ' / cycle</div></div>',
     TECHS.map((tech) => {
       const level = player.tech[tech.id];
       const focus = player.researchFocus === tech.id;
@@ -495,7 +506,7 @@ function renderTechTab() {
           ? '<button class="action-btn" data-action="clear-research-queue" data-tech="' + tech.id + '">Clear Queue</button>'
           : '<button class="action-btn" data-action="queue-research" data-tech="' + tech.id + '">Queue Next</button>')
         : '';
-      return '<div class="tech-row"><strong>' + escapeHtml(tech.name) + ' - L' + level + '</strong><div class="selection-meta">' + escapeHtml(tech.description) + '</div>' +
+      return '<div class="tech-row compact-card"><strong>' + escapeHtml(tech.name) + ' - L' + level + '</strong><div class="selection-meta">' + escapeHtml(tech.description) + '</div>' +
         (focus ? '<div class="progress-track"><div class="progress-fill" style="width:' + progress + '%"></div></div>' : '') +
         '<div class="tech-actions"><span class="pill-tag">' + status + '</span><button class="action-btn ' + (focus ? '' : 'primary') + '" data-action="set-research" data-tech="' + tech.id + '"' + (focus ? ' disabled' : '') + '>' + (focus ? 'Researching' : 'Focus Now') + '</button>' + queueAction + '</div></div>';
     }).join("")
@@ -512,7 +523,7 @@ function renderDiplomacyTab() {
     const relationKey = getPlayer(app.state, HUMAN_PLAYER_ID).relations[index];
     const relation = RELATIONS[relationKey];
     cards.push(
-      '<div class="diplomacy-card"><strong>' + escapeHtml(other.name) + '</strong>' +
+      '<div class="diplomacy-card compact-card"><strong>' + escapeHtml(other.name) + '</strong>' +
       '<div class="diplomacy-meta">Power ' + computePower(app.state, index) + ' - Trust ' + Math.round(getPlayer(app.state, HUMAN_PLAYER_ID).trust[index] * 100) + '%</div>' +
       '<div class="diplomacy-actions"><span class="relation-pill" style="border-color:' + relation.color + '; color:' + relation.color + '">' + relation.name + '</span>' +
       actionButton("set-relation", "War", { id: index, relation: "war" }, relationKey !== "war") +
@@ -528,9 +539,9 @@ function renderDiplomacyTab() {
 
 function renderIntelTab() {
   app.dom.tabContent.innerHTML = [
-    '<div class="selection-card"><strong class="selection-title">Empire Ledger</strong><div class="selection-meta">This board tracks total stars, fleets, carriers, hourly ship output, and approximate military strength for every surviving empire.</div></div>',
+    '<div class="selection-card compact-card"><strong class="selection-title">Empire Ledger</strong><div class="selection-meta">This board tracks total stars, fleets, carriers, hourly ship output, and approximate military strength for every surviving empire.</div></div>',
     app.state.players.map((player) => {
-      return '<div class="table-like">' +
+      return '<div class="table-like compact-table-like">' +
         '<div class="table-cell"><strong>' + escapeHtml(player.name) + '</strong><div class="small-print">' + escapeHtml(titleCase(player.researchFocus)) + '</div></div>' +
         '<div class="table-cell">Stars<br><strong>' + player.stats.stars + '</strong></div>' +
         '<div class="table-cell">Ships<br><strong>' + player.stats.ships + '</strong></div>' +
@@ -543,9 +554,17 @@ function renderIntelTab() {
 }
 
 function renderLogTab() {
-  app.dom.tabContent.innerHTML = app.state.messages.slice(0, 16).map((entry) => {
-    return '<div class="log-entry"><div class="log-time">' + escapeHtml(formatClock(entry.hour)) + '</div><div>' + escapeHtml(entry.text) + '</div></div>';
-  }).join("");
+  app.dom.tabContent.innerHTML = '<div class="selection-card compact-card"><strong class="selection-title">Command Log</strong>' + app.state.messages.slice(0, 18).map((entry) => {
+    return '<div class="log-entry compact-log-entry"><div class="log-time">' + escapeHtml(formatClock(entry.hour)) + '</div><div>' + escapeHtml(entry.text) + '</div></div>';
+  }).join("") + '</div>';
+}
+
+function renderCompactSection(title, count, content) {
+  return '<div class="compact-section"><div class="compact-section-header"><strong>' + escapeHtml(title) + '</strong><span class="pill-tag">' + count + '</span></div><div class="compact-list">' + content + '</div></div>';
+}
+
+function renderMiniList(title, content) {
+  return '<div class="mini-list compact-list-wrap"><span class="small-print">' + escapeHtml(title) + '</span>' + content + '</div>';
 }
 
 function renderWaypointOrderOptions(selectedType) {
@@ -593,7 +612,5 @@ function actionButton(action, label, data, enabled) {
   }).join(' ');
   return '<button class="action-btn' + (enabled ? ' primary' : '') + '" data-action="' + action + '" ' + attrs + (enabled ? '' : ' disabled') + '>' + escapeHtml(label) + '</button>';
 }
-
-
 
 

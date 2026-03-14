@@ -3,9 +3,10 @@ export const app = {
   ctx: null,
   state: null,
   ui: {
-    activeTab: "overview",
+    activeTab: "empire",
     overlayHelpOpen: false,
     overlayStatsOpen: false,
+    overlayInfraOpen: false,
     routeModeCarrierId: null,
     toastTimer: 0,
     dirty: true,
@@ -14,9 +15,7 @@ export const app = {
     empireBatchUpgradeBudget: "100",
     layout: {
       leftCollapsed: false,
-      rightCollapsed: false,
-      bottomCollapsed: false,
-      bottomExpanded: false
+      rightCollapsed: false
     },
     camera: {
       distance: 980,

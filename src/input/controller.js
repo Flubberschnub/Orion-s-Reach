@@ -110,20 +110,7 @@ function togglePanelCollapse(panel) {
   }
   if (panel === "right") {
     app.ui.layout.rightCollapsed = !app.ui.layout.rightCollapsed;
-    return;
   }
-  if (panel === "bottom") {
-    app.ui.layout.bottomCollapsed = !app.ui.layout.bottomCollapsed;
-  }
-}
-
-function toggleBottomExpand() {
-  if (app.ui.layout.bottomCollapsed) {
-    app.ui.layout.bottomCollapsed = false;
-    app.ui.layout.bottomExpanded = true;
-    return;
-  }
-  app.ui.layout.bottomExpanded = !app.ui.layout.bottomExpanded;
 }
 
 function handleActionClick(event) {
@@ -153,21 +140,29 @@ function handleActionClick(event) {
       app.ui.empireBatchUpgradeBudget = "100";
       app.ui.overlayStatsOpen = false;
       app.ui.overlayHelpOpen = true;
+      app.ui.overlayInfraOpen = false;
+      app.ui.activeTab = "empire";
     }
   } else if (action === "open-help") {
+    app.ui.overlayInfraOpen = false;
     app.ui.overlayStatsOpen = false;
     app.ui.overlayHelpOpen = true;
   } else if (action === "close-help") {
     app.ui.overlayHelpOpen = false;
   } else if (action === "open-stats") {
+    app.ui.overlayInfraOpen = false;
     app.ui.overlayHelpOpen = false;
     app.ui.overlayStatsOpen = true;
   } else if (action === "close-stats") {
     app.ui.overlayStatsOpen = false;
+  } else if (action === "open-infra") {
+    app.ui.overlayStatsOpen = false;
+    app.ui.overlayHelpOpen = false;
+    app.ui.overlayInfraOpen = true;
+  } else if (action === "close-infra") {
+    app.ui.overlayInfraOpen = false;
   } else if (action === "toggle-panel-collapse") {
     togglePanelCollapse(button.dataset.panel);
-  } else if (action === "toggle-bottom-expand") {
-    toggleBottomExpand();
   } else if (action === "set-tab") {
     app.ui.activeTab = button.dataset.tab;
   } else if (action === "select-star") {

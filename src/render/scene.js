@@ -171,7 +171,7 @@ function drawRoutes(ctx, camera) {
     ctx.save();
     ctx.strokeStyle = getPlayer(app.state, carrier.ownerId).accent;
     ctx.globalAlpha = carrier.ownerId === HUMAN_PLAYER_ID ? 0.7 : 0.24;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.2;
     ctx.setLineDash([4, 6]);
     ctx.beginPath();
     ctx.moveTo(points[0].x, points[0].y);
@@ -184,7 +184,11 @@ function drawRoutes(ctx, camera) {
 }
 
 function drawStars(ctx, camera) {
-  const visibleStars = app.state.stars.map((star) => ({ star, projected: projectStar(camera, star) })).filter((entry) => !!entry.projected).sort((first, second) => second.projected.depth - first.projected.depth);
+  const visibleStars = app.state.stars
+    .map((star) => ({ star, projected: projectStar(camera, star) }))
+    .filter((entry) => !!entry.projected)
+    .sort((first, second) => second.projected.depth - first.projected.depth);
+
   visibleStars.forEach((entry) => {
     const star = entry.star;
     const projected = entry.projected;
@@ -192,10 +196,13 @@ function drawStars(ctx, camera) {
     const owner = star.ownerId !== null ? getPlayer(app.state, star.ownerId) : null;
     const color = owner ? owner.color : "#90a2b7";
     const localStrength = totalDefendingShipsAtStar(app.state, star);
-    const radius = Math.max(4, 5.2 + projected.scale * 0.42 + (star.homeworld ? 1.2 : 0));
+    const radius = Math.max(4, 5 + projected.scale * 0.42 + (star.homeworld ? 1.2 : 0));
+    const selected = isSelected("star", star.id);
+    const showMeter = visible && (selected || app.ui.camera.distance < 980);
+    const showLabel = visible && (selected || app.ui.camera.distance < 1120);
 
     ctx.save();
-    ctx.globalAlpha = visible ? 1 : 0.2;
+    ctx.globalAlpha = visible ? 1 : 0.18;
     ctx.shadowBlur = 18;
     ctx.shadowColor = color;
     ctx.fillStyle = color;
@@ -204,24 +211,27 @@ function drawStars(ctx, camera) {
     ctx.fill();
 
     if (star.gate && visible) {
-      ctx.strokeStyle = "rgba(255, 207, 138, 0.85)";
+      ctx.strokeStyle = "rgba(255, 207, 138, 0.88)";
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.arc(projected.x, projected.y, radius + 3, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    if (isSelected("star", star.id)) {
-      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+    if (selected) {
+      ctx.strokeStyle = "rgba(255,255,255,0.92)";
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(projected.x, projected.y, radius + 6, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    if (visible) {
-      drawStarStrengthMeter(ctx, projected.x, projected.y + radius + 8, localStrength, color);
-      ctx.fillStyle = "rgba(238, 247, 255, 0.9)";
+    if (showMeter) {
+      drawStarStrengthMeter(ctx, projected.x, projected.y + radius + 7, localStrength, color);
+    }
+
+    if (showLabel) {
+      ctx.fillStyle = "rgba(238, 247, 255, 0.92)";
       ctx.font = "12px 'Segoe UI'";
       ctx.fillText(star.name + " - " + localStrength, projected.x + radius + 8, projected.y - 8);
     }
@@ -238,7 +248,7 @@ function drawStarStrengthMeter(ctx, x, y, ships, color) {
   const width = pips * 5 + (pips - 1) * 3;
   for (let index = 0; index < pips; index += 1) {
     ctx.fillStyle = color;
-    ctx.globalAlpha = 0.82;
+    ctx.globalAlpha = 0.84;
     ctx.fillRect(x - width / 2 + index * 8, y, 5, 3);
   }
   ctx.globalAlpha = 1;
@@ -254,7 +264,7 @@ function drawCarriers(ctx, camera) {
     const carrier = entry.carrier;
     const projected = entry.projected;
     const owner = getPlayer(app.state, carrier.ownerId);
-    const size = 7 + Math.min(6, carrier.ships * 0.3);
+    const size = 6 + Math.min(6, carrier.ships * 0.3);
     const visible = carrier.ownerId === HUMAN_PLAYER_ID || isCarrierVisible(app.state, carrier);
 
     ctx.save();
@@ -276,7 +286,7 @@ function drawCarriers(ctx, camera) {
     }
     ctx.restore();
 
-    if (visible && carrier.transit) {
+    if (visible && carrier.transit && app.ui.camera.distance < 1180) {
       ctx.save();
       ctx.fillStyle = "rgba(238, 247, 255, 0.94)";
       ctx.font = "12px 'Segoe UI'";
@@ -312,8 +322,8 @@ function drawSelectionHints(ctx, camera) {
   if (app.state.selection.type === "star") {
     const star = getStar(app.state, app.state.selection.id);
     const owner = star && star.ownerId !== null ? getPlayer(app.state, star.ownerId) : human;
-    drawProjectedCircle(ctx, camera, star, scanningRange(owner), "rgba(124, 217, 255, 0.12)");
-    drawProjectedCircle(ctx, camera, star, hyperspaceRange(owner), "rgba(158, 247, 211, 0.14)");
+    drawProjectedCircle(ctx, camera, star, scanningRange(owner), "rgba(124, 217, 255, 0.44)", 2.1, 12, [10, 6]);
+    drawProjectedCircle(ctx, camera, star, hyperspaceRange(owner), "rgba(158, 247, 211, 0.52)", 2.4, 14, []);
   } else {
     const carrier = getCarrier(app.state, app.state.selection.id);
     if (carrier && carrier.dockedStarId !== null) {
@@ -322,16 +332,24 @@ function drawSelectionHints(ctx, camera) {
         camera,
         getStar(app.state, carrier.dockedStarId),
         hyperspaceRange(getPlayer(app.state, carrier.ownerId)),
-        "rgba(255, 207, 138, 0.14)"
+        "rgba(255, 207, 138, 0.58)",
+        2.3,
+        12,
+        [8, 5]
       );
     }
   }
 }
 
-function drawProjectedCircle(ctx, camera, center, radius, strokeStyle) {
+function drawProjectedCircle(ctx, camera, center, radius, strokeStyle, lineWidth, shadowBlur, lineDash) {
   ctx.save();
   ctx.strokeStyle = strokeStyle;
-  ctx.lineWidth = 1;
+  ctx.lineWidth = lineWidth || 1;
+  ctx.shadowBlur = shadowBlur || 0;
+  ctx.shadowColor = strokeStyle;
+  if (lineDash && lineDash.length) {
+    ctx.setLineDash(lineDash);
+  }
   ctx.beginPath();
   let started = false;
   for (let index = 0; index <= 48; index += 1) {
@@ -359,4 +377,3 @@ function drawProjectedCircle(ctx, camera, center, radius, strokeStyle) {
 function isSelected(type, id) {
   return !!app.state.selection && app.state.selection.type === type && app.state.selection.id === id;
 }
-

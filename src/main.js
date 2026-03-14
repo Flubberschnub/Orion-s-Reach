@@ -30,21 +30,13 @@ function cacheDom() {
   app.dom.topbar = document.getElementById("topbar");
   app.dom.leftPanel = document.getElementById("leftPanel");
   app.dom.rightPanel = document.getElementById("rightPanel");
-  app.dom.bottomPanel = document.getElementById("bottomPanel");
   app.dom.leftPanelToggleBtn = document.getElementById("leftPanelToggleBtn");
   app.dom.rightPanelToggleBtn = document.getElementById("rightPanelToggleBtn");
-  app.dom.bottomPanelToggleBtn = document.getElementById("bottomPanelToggleBtn");
-  app.dom.bottomPanelExpandBtn = document.getElementById("bottomPanelExpandBtn");
   app.dom.canvas = document.getElementById("galaxyCanvas");
   app.ctx = app.dom.canvas.getContext("2d");
   app.dom.clockLabel = document.getElementById("clockLabel");
   app.dom.creditsLabel = document.getElementById("creditsLabel");
   app.dom.researchLabel = document.getElementById("researchLabel");
-  app.dom.empireSummary = document.getElementById("empireSummary");
-  app.dom.ownedStarsList = document.getElementById("ownedStarsList");
-  app.dom.carrierList = document.getElementById("carrierList");
-  app.dom.ownedStarCount = document.getElementById("ownedStarCount");
-  app.dom.carrierCount = document.getElementById("carrierCount");
   app.dom.selectionContent = document.getElementById("selectionContent");
   app.dom.tabContent = document.getElementById("tabContent");
   app.dom.tabStrip = document.getElementById("tabStrip");
@@ -52,6 +44,8 @@ function cacheDom() {
   app.dom.helpOverlay = document.getElementById("helpOverlay");
   app.dom.statsOverlay = document.getElementById("statsOverlay");
   app.dom.statsContent = document.getElementById("statsContent");
+  app.dom.infraOverlay = document.getElementById("infraOverlay");
+  app.dom.infraContent = document.getElementById("infraContent");
   app.dom.toast = document.getElementById("toast");
   app.dom.waypointBanner = document.getElementById("waypointBanner");
 }

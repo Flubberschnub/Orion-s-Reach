@@ -133,7 +133,8 @@ export function createCarrierAtStar(state, ownerId, starId) {
     ships: 0,
     dockedStarId: starId,
     transit: null,
-    route: []
+    route: [],
+    resumeRouteAfterCombat: false
   };
   state.carriers.push(carrier);
   return carrier;
@@ -215,6 +216,7 @@ export function clearCarrierRoute(state, carrierId) {
     return;
   }
   carrier.route = [];
+  carrier.resumeRouteAfterCombat = false;
   app.ui.routeModeCarrierId = null;
 }
 
@@ -224,6 +226,9 @@ export function removeWaypoint(state, carrierId, index) {
     return;
   }
   carrier.route.splice(index, 1);
+  if (!carrier.route.length) {
+    carrier.resumeRouteAfterCombat = false;
+  }
 }
 
 export function launchCarrierIfPossible(state, carrier) {
@@ -250,6 +255,7 @@ export function launchCarrierIfPossible(state, carrier) {
     finalTickDistance: distanceBetweenStars(getStar(state, originId), getStar(state, destinationId)) / eta
   };
   carrier.dockedStarId = null;
+  carrier.resumeRouteAfterCombat = false;
   state.messages.unshift(makeMessage(state.clockHours, carrier.name + " launched for " + getStar(state, destinationId).name + "."));
 }
 
