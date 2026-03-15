@@ -44,6 +44,33 @@ Notes:
 - Refreshing the same room in the same browser reuses that room's saved multiplayer token and attempts to reclaim the same empire.
 - Direct room URLs still work after a room exists, for example `http://127.0.0.1:8765/?room=alpha&name=Alice`.
 
+## Admin Console
+
+Once the multiplayer server is running, you can open the terminal admin UI from the project folder:
+
+```powershell
+python admin_console.py --server http://127.0.0.1:8765
+```
+
+The console lets you:
+
+- Inspect all currently visible rooms, including loaded live rooms and persisted rooms from Postgres
+- Switch between `Overview`, `Players`, `Settings`, and `Access` pages inside the detail pane
+- Stage multiple settings or password edits locally, then save them together or cancel them before anything is applied
+- View a protected room's password in the `Access` page when the server knows it, and reset it if needed
+- Toggle pause, change ticks-per-hour speed, and delete rooms from memory and Postgres
+
+Notes:
+
+- Rooms created after this admin update store an admin-visible password for the console
+- Older rooms may still show as `legacy hashed-only` until the password is reset in the console or re-captured from a future successful password-based join
+
+Admin API safety:
+
+- By default, admin endpoints are only available from `localhost`, which is ideal when you run the console on the same PC or on the same AWS node over SSH
+- If you want to access admin endpoints remotely, set `ORIONS_REACH_ADMIN_KEY` on the server and pass the same value to `python admin_console.py --admin-key <value>`
+- In Docker Compose, the app now reads `ORIONS_REACH_ADMIN_KEY` from your shell or `.env` file instead of hardcoding it in the repo
+
 ## What is included
 
 - Responsive browser UI for desktop and mobile
@@ -72,6 +99,7 @@ Notes:
 - `src/ui/hud.js`: side panels, overlays, tabs, and inspector rendering
 - `src/ui/start-screen.js`: landing-screen flow for hosting, joining, and local skirmish entry
 - `src/input/controller.js`: DOM events, pointer controls, and action routing
+- `admin_console.py`: dependency-free terminal UI for admin room inspection and control
 - `multiplayer_server.py`: authoritative HTTP/SSE multiplayer server entrypoint
 - `server/config.py`: server-side constants and data tables
 - `server/content.py`: shared bulletin/news content loading

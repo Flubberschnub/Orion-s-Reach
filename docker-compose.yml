@@ -30,6 +30,7 @@ services:
       ORIONS_REACH_HOST: 0.0.0.0
       ORIONS_REACH_PORT: 8765
       ORIONS_REACH_DATABASE_URL: postgresql://orion:orion_dev_password@db:5432/orions_reach
+      ORIONS_REACH_ADMIN_KEY: ${ORIONS_REACH_ADMIN_KEY:-}
     ports:
       - "8765:8765"
 

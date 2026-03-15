@@ -55,10 +55,13 @@ class PersistenceStore:
     def ensure_schema(self):
         if not self.enabled:
             return
-        schema_path = Path(__file__).resolve().parents[1] / 'docker' / 'postgres' / 'init' / '001_schema.sql'
-        schema_sql = schema_path.read_text(encoding='utf-8')
+        schema_dir = Path(__file__).resolve().parents[1] / 'docker' / 'postgres' / 'init'
+        schema_paths = sorted(schema_dir.glob('*.sql'))
+        if not schema_paths:
+            return
         with self.connect() as conn, conn.cursor() as cursor:
-            cursor.execute(schema_sql)
+            for schema_path in schema_paths:
+                cursor.execute(schema_path.read_text(encoding='utf-8'))
 
     def upsert_user(self, client_token, display_name):
         if not self.enabled:
@@ -82,12 +85,22 @@ class PersistenceStore:
     def create_room(self, room_id, settings, state, password=''):
         if not self.enabled:
             return None
-        salt_value, digest_value = _hash_password(password)
+        normalized_password = (password or '').strip()
+        salt_value, digest_value = _hash_password(normalized_password)
         with self.connect() as conn, conn.cursor() as cursor:
             cursor.execute(
                 '''
-                INSERT INTO games (room_id, game_name, description, password_salt, password_hash, settings, state)
-                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)
+                INSERT INTO games (
+                  room_id,
+                  game_name,
+                  description,
+                  password_salt,
+                  password_hash,
+                  admin_password_plaintext,
+                  settings,
+                  state
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)
                 ''',
                 (
                     room_id,
@@ -95,6 +108,7 @@ class PersistenceStore:
                     settings.get('description', ''),
                     salt_value,
                     digest_value,
+                    normalized_password,
                     json.dumps(settings),
                     json.dumps(state),
                 ),
@@ -106,7 +120,17 @@ class PersistenceStore:
         with self.connect() as conn, conn.cursor() as cursor:
             cursor.execute(
                 '''
-                SELECT room_id, game_name, description, password_salt, password_hash, settings, state
+                SELECT
+                  room_id,
+                  game_name,
+                  description,
+                  password_salt,
+                  password_hash,
+                  admin_password_plaintext,
+                  settings,
+                  state,
+                  created_at,
+                  updated_at
                 FROM games
                 WHERE room_id = %s
                 ''',
@@ -146,6 +170,34 @@ class PersistenceStore:
                 ),
             )
 
+    def set_room_password(self, room_id, password=''):
+        if not self.enabled:
+            return {
+                'admin_password_plaintext': (password or '').strip(),
+                'password_salt': None,
+                'password_hash': None,
+            }
+        normalized_password = (password or '').strip()
+        salt_value, digest_value = _hash_password(normalized_password)
+        with self.connect() as conn, conn.cursor() as cursor:
+            cursor.execute(
+                '''
+                UPDATE games
+                SET
+                  admin_password_plaintext = %s,
+                  password_salt = %s,
+                  password_hash = %s,
+                  updated_at = NOW()
+                WHERE room_id = %s
+                RETURNING admin_password_plaintext, password_salt, password_hash
+                ''',
+                (normalized_password, salt_value, digest_value, room_id),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise RuntimeError('Cannot update the password for a room that does not exist.')
+            return row
+
     def load_memberships(self, room_id):
         if not self.enabled:
             return []
@@ -167,6 +219,81 @@ class PersistenceStore:
                 (room_id,),
             )
             return cursor.fetchall()
+
+    def list_room_summaries(self):
+        if not self.enabled:
+            return []
+        with self.connect() as conn, conn.cursor() as cursor:
+            cursor.execute(
+                '''
+                SELECT
+                  g.room_id,
+                  g.game_name,
+                  g.description,
+                  g.password_salt,
+                  g.password_hash,
+                  g.settings,
+                  g.state,
+                  g.created_at,
+                  g.updated_at,
+                  COUNT(gm.user_id) AS occupied_slots,
+                  COALESCE(MAX(CASE WHEN gm.is_host THEN u.display_name END), '') AS host_name
+                FROM games g
+                LEFT JOIN game_memberships gm ON gm.room_id = g.room_id
+                LEFT JOIN users u ON u.id = gm.user_id
+                GROUP BY g.room_id
+                ORDER BY g.updated_at DESC, g.room_id ASC
+                '''
+            )
+            rows = cursor.fetchall()
+            for row in rows:
+                row['settings'] = _decode_json_field(row['settings'])
+                row['state'] = _decode_json_field(row['state'])
+            return rows
+
+    def describe_storage(self):
+        if not self.enabled:
+            return {
+                'enabled': False,
+                'mode': 'memory',
+                'gameCount': 0,
+                'userCount': 0,
+                'membershipCount': 0,
+                'lastRoomUpdate': None,
+            }
+        with self.connect() as conn, conn.cursor() as cursor:
+            cursor.execute(
+                '''
+                SELECT
+                  (SELECT COUNT(*) FROM games) AS game_count,
+                  (SELECT COUNT(*) FROM users) AS user_count,
+                  (SELECT COUNT(*) FROM game_memberships) AS membership_count,
+                  (SELECT MAX(updated_at) FROM games) AS last_room_update
+                '''
+            )
+            row = cursor.fetchone() or {}
+            return {
+                'enabled': True,
+                'mode': 'postgres',
+                'gameCount': int(row.get('game_count') or 0),
+                'userCount': int(row.get('user_count') or 0),
+                'membershipCount': int(row.get('membership_count') or 0),
+                'lastRoomUpdate': row.get('last_room_update'),
+            }
+
+    def delete_room(self, room_id):
+        if not self.enabled:
+            return False
+        with self.connect() as conn, conn.cursor() as cursor:
+            cursor.execute(
+                '''
+                DELETE FROM games
+                WHERE room_id = %s
+                RETURNING room_id
+                ''',
+                (room_id,),
+            )
+            return cursor.fetchone() is not None
 
     def upsert_membership(self, room_id, client_token, display_name, player_id, is_host):
         if not self.enabled:

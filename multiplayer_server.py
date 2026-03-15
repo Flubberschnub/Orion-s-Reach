@@ -1,6 +1,7 @@
 import json
 import os
 import queue
+import secrets
 import threading
 import time
 from http import HTTPStatus
@@ -23,6 +24,8 @@ from server.settings import sanitize_game_settings
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get('ORIONS_REACH_HOST', '0.0.0.0')
 PORT = int(os.environ.get('ORIONS_REACH_PORT', '8765'))
+ADMIN_KEY = os.environ.get('ORIONS_REACH_ADMIN_KEY', '').strip()
+LOCAL_ADMIN_HOSTS = {'127.0.0.1', '::1', '::ffff:127.0.0.1'}
 PERSISTENCE = build_persistence_store_from_env()
 MANAGER = RoomManager(store=PERSISTENCE)
 
@@ -48,6 +51,12 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == '/api/stream':
             self.handle_stream(parsed)
             return
+        if parsed.path == '/api/admin/overview':
+            self.handle_admin_overview()
+            return
+        if parsed.path == '/api/admin/room':
+            self.handle_admin_room(parsed)
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -60,6 +69,9 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == '/api/command':
             self.handle_command()
+            return
+        if parsed.path == '/api/admin/action':
+            self.handle_admin_action()
             return
         self.send_error(HTTPStatus.NOT_FOUND, 'Unknown API route')
 
@@ -78,6 +90,18 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         self.wfile.write(body)
+
+    def require_admin(self):
+        if ADMIN_KEY:
+            provided = (self.headers.get('X-Admin-Key') or '').strip()
+            if secrets.compare_digest(provided, ADMIN_KEY):
+                return True
+            self.send_json({'ok': False, 'error': 'Admin access requires a valid X-Admin-Key header.'}, status=HTTPStatus.FORBIDDEN)
+            return False
+        if self.client_address[0] in LOCAL_ADMIN_HOSTS:
+            return True
+        self.send_json({'ok': False, 'error': 'Admin access is restricted to localhost unless ORIONS_REACH_ADMIN_KEY is configured.'}, status=HTTPStatus.FORBIDDEN)
+        return False
 
     def handle_create_room(self):
         try:
@@ -125,6 +149,56 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
             command = payload.get('command') or ''
             result = room.handle_command(token, command, payload.get('payload'))
             self.send_json(result)
+        except CommandError as error:
+            self.send_json({'ok': False, 'error': str(error)}, status=HTTPStatus.BAD_REQUEST)
+
+    def handle_admin_overview(self):
+        if not self.require_admin():
+            return
+        overview = MANAGER.admin_overview()
+        self.send_json({
+            'ok': True,
+            'adminAuthMode': 'key' if ADMIN_KEY else 'localhost',
+            **overview,
+        })
+
+    def handle_admin_room(self, parsed):
+        if not self.require_admin():
+            return
+        room_id = sanitize_room_id(parse_qs(parsed.query).get('room', ['default'])[0])
+        detail = MANAGER.admin_room_detail(room_id)
+        if detail is None:
+            self.send_json({'ok': False, 'error': 'That room does not exist.'}, status=HTTPStatus.NOT_FOUND)
+            return
+        self.send_json({'ok': True, 'room': detail})
+
+    def handle_admin_action(self):
+        if not self.require_admin():
+            return
+        try:
+            payload = self.read_json()
+            room_id = sanitize_room_id(payload.get('room'))
+            action = (payload.get('action') or '').strip()
+            if action == 'delete_room':
+                result = MANAGER.admin_delete_room(room_id)
+            elif action == 'toggle_pause':
+                result = MANAGER.admin_toggle_pause(room_id)
+            elif action == 'set_speed':
+                result = MANAGER.admin_set_speed(room_id, payload.get('speed'))
+            elif action == 'update_settings':
+                result = MANAGER.admin_update_settings(room_id, payload.get('changes'))
+            elif action == 'update_password':
+                result = MANAGER.admin_update_password(room_id, payload.get('password'))
+            elif action == 'save_room_changes':
+                result = MANAGER.admin_save_room_changes(
+                    room_id,
+                    changes=payload.get('changes'),
+                    password=payload.get('password'),
+                    password_supplied='password' in payload,
+                )
+            else:
+                raise CommandError('Unknown admin action.')
+            self.send_json({'ok': True, 'result': result})
         except CommandError as error:
             self.send_json({'ok': False, 'error': str(error)}, status=HTTPStatus.BAD_REQUEST)
 

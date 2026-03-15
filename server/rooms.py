@@ -2,6 +2,7 @@ import queue
 import threading
 import time
 
+from .common import sanitize_ticks_per_hour
 from .config import HOST_ONLY_COMMANDS, REAL_MS_PER_GAME_HOUR
 from .errors import CommandError
 from .game_logic import advance_game_hour, apply_command, create_new_game, set_player_control, update_player_stats
@@ -30,6 +31,28 @@ def sanitize_empire_choice(value):
         return max(0, int(value))
     except (TypeError, ValueError):
         return None
+
+
+ADMIN_EDITABLE_SETTINGS = {
+    'gameName',
+    'description',
+    'autoStart',
+    'formalAlliances',
+    'allianceBreakDelayHours',
+    'tradeScanning',
+    'tradeCost',
+    'darkGalaxy',
+    'gateBuild',
+    'carrierCost',
+    'experimentationEnabled',
+    'terraformingEnabled',
+}
+
+
+def _serialize_timestamp(value):
+    if hasattr(value, 'isoformat'):
+        return value.isoformat()
+    return value
 
 
 class Room:
@@ -66,6 +89,7 @@ class Room:
         return cls(
             room_row['room_id'],
             room_row['settings'],
+            password=room_row.get('admin_password_plaintext') or '',
             store=store,
             state=room_row['state'],
             memberships=memberships,
@@ -130,6 +154,179 @@ class Room:
         with self.lock:
             return self.describe_locked()
 
+    def _host_name_locked(self):
+        for membership in self.memberships.values():
+            if membership.get('host'):
+                return membership.get('name') or ''
+        return ''
+
+    def _player_asset_counts_locked(self):
+        star_counts = {player['id']: 0 for player in self.state['players']}
+        carrier_counts = {player['id']: 0 for player in self.state['players']}
+        for star in self.state['stars']:
+            owner = star.get('owner')
+            if owner in star_counts:
+                star_counts[owner] += 1
+        for carrier in self.state['carriers']:
+            owner = carrier.get('owner')
+            if owner in carrier_counts:
+                carrier_counts[owner] += 1
+        return star_counts, carrier_counts
+
+    def _password_state_locked(self):
+        if self.password:
+            return 'visible'
+        if self.password_hash or self.password_salt:
+            return 'legacy_hashed_only'
+        return 'unset'
+
+    def _access_detail_locked(self):
+        password_state = self._password_state_locked()
+        note = {
+            'visible': 'Stored plaintext password is available to the admin console.',
+            'legacy_hashed_only': 'This room predates admin password storage. The current password cannot be recovered unless it is reset or captured from a future successful join.',
+            'unset': 'This room is not currently password protected.',
+        }[password_state]
+        return {
+            'protected': self._has_protected_password(),
+            'passwordState': password_state,
+            'passwordVisible': password_state != 'legacy_hashed_only',
+            'passwordValue': self.password if password_state != 'legacy_hashed_only' else '',
+            'passwordNote': note,
+        }
+
+    def _apply_password_locked(self, password):
+        normalized = sanitize_password(password)
+        self.password = normalized
+        if self.store and self.store.enabled:
+            persisted = self.store.set_room_password(self.room_id, normalized)
+            self.password = persisted.get('admin_password_plaintext') or ''
+            self.password_salt = persisted.get('password_salt')
+            self.password_hash = persisted.get('password_hash')
+        else:
+            self.password_salt = None
+            self.password_hash = None
+
+    def admin_summary_locked(self):
+        summary = self.describe_locked()
+        summary.update({
+            'clockHours': int(self.state.get('clockHours', 0)),
+            'speed': int(self.state.get('speed', 1)),
+            'started': bool(self.state.get('started')),
+            'seed': self.state.get('seed'),
+            'hostName': self._host_name_locked(),
+            'loaded': True,
+            'connectedClients': len(self.participants),
+            'subscriberCount': len(self.subscribers),
+        })
+        return summary
+
+    def admin_summary(self):
+        with self.lock:
+            return self.admin_summary_locked()
+
+    def admin_detail_locked(self):
+        star_counts, carrier_counts = self._player_asset_counts_locked()
+        memberships = []
+        for membership in sorted(
+            self.memberships.values(),
+            key=lambda item: (item.get('playerId') is None, item.get('playerId') if item.get('playerId') is not None else 9999, item.get('name') or ''),
+        ):
+            memberships.append({
+                'token': membership.get('token'),
+                'name': membership.get('name') or '',
+                'playerId': membership.get('playerId'),
+                'host': bool(membership.get('host')),
+                'userId': membership.get('userId'),
+                'connected': membership.get('token') in self.participants,
+            })
+        players = []
+        for player in self.state['players']:
+            player_id = player['id']
+            players.append({
+                'id': player_id,
+                'name': player.get('name') or ('Empire ' + str(player_id + 1)),
+                'credits': int(player.get('credits', 0)),
+                'stars': star_counts.get(player_id, 0),
+                'carriers': carrier_counts.get(player_id, 0),
+                'researchFocus': player.get('researchFocus') or '',
+                'defeated': star_counts.get(player_id, 0) <= 0,
+                'controlled': any(membership.get('playerId') == player_id for membership in self.memberships.values()),
+            })
+        return {
+            'summary': self.admin_summary_locked(),
+            'settings': self.settings,
+            'players': players,
+            'memberships': memberships,
+            'access': self._access_detail_locked(),
+            'messageCount': len(self.state.get('messages') or []),
+            'bulletinCount': len(self.state.get('bulletins') or []),
+            'mailThreadCount': len(self.state.get('mailThreads') or []),
+        }
+
+    def admin_detail(self):
+        with self.lock:
+            return self.admin_detail_locked()
+
+    def admin_toggle_pause(self):
+        with self.lock:
+            self.state['paused'] = not self.state['paused']
+            if not self.state['paused']:
+                self.state['started'] = True
+            self.accumulator_ms = 0.0
+            self.last_tick = time.monotonic()
+            update_player_stats(self.state)
+            self._persist_locked()
+            self.seq += 1
+            self._broadcast_locked()
+            return self.admin_summary_locked()
+
+    def admin_set_speed(self, speed):
+        with self.lock:
+            self.state['speed'] = sanitize_ticks_per_hour(speed, self.state.get('speed', 1))
+            self.state['paused'] = False
+            self.state['started'] = True
+            self.accumulator_ms = 0.0
+            self.last_tick = time.monotonic()
+            update_player_stats(self.state)
+            self._persist_locked()
+            self.seq += 1
+            self._broadcast_locked()
+            return self.admin_summary_locked()
+
+    def admin_save_changes(self, changes=None, password=None, password_supplied=False):
+        allowed_changes = {key: value for key, value in dict(changes or {}).items() if key in ADMIN_EDITABLE_SETTINGS}
+        if not allowed_changes and not password_supplied:
+            raise CommandError('No editable room changes were provided.')
+        with self.lock:
+            settings_changed = bool(allowed_changes)
+            password_changed = bool(password_supplied)
+            if settings_changed:
+                merged = dict(self.settings)
+                merged.update(allowed_changes)
+                merged['playerCount'] = self.player_count
+                self.settings = sanitize_game_settings(merged, self.player_count)
+                self.settings['playerCount'] = self.player_count
+                self.state.setdefault('config', {})
+                self.state['config']['settings'] = dict(self.settings)
+                self.state['config']['gameName'] = self.settings.get('gameName', '')
+                self.state['config']['description'] = self.settings.get('description', '')
+                self._maybe_auto_start_locked()
+                update_player_stats(self.state)
+            if password_changed:
+                self._apply_password_locked(password)
+            if settings_changed:
+                self._persist_locked()
+            self.seq += 1
+            self._broadcast_locked()
+            return self.admin_detail_locked()
+
+    def admin_update_settings(self, changes):
+        return self.admin_save_changes(changes=changes)
+
+    def admin_update_password(self, password):
+        return self.admin_save_changes(password=password, password_supplied=True)
+
     def _apply_assignments_locked(self):
         for player in self.state['players']:
             set_player_control(self.state, player['id'], False)
@@ -164,8 +361,11 @@ class Room:
         with self.lock:
             participant = self.participants.get(token)
             membership = self.memberships.get(token)
-            if participant is None and not self._password_matches(password):
+            normalized_password = sanitize_password(password)
+            if participant is None and not self._password_matches(normalized_password):
                 raise CommandError('Incorrect room password.')
+            if participant is None and normalized_password and not self.password and (self.password_hash or self.password_salt):
+                self._apply_password_locked(normalized_password)
             if membership is None:
                 free_slots = self._free_player_ids()
                 if desired_empire is not None and desired_empire in free_slots:
@@ -319,6 +519,129 @@ class RoomManager:
                 self.rooms[room_id] = room
                 return room
             return None
+
+    def _summary_from_persisted_row(self, row):
+        settings = row.get('settings') or {}
+        state = row.get('state') or {}
+        config = state.get('config') or {}
+        player_count = len(state.get('players') or []) or int(settings.get('playerCount') or config.get('playerCount') or 0)
+        star_count = len(state.get('stars') or []) or int(config.get('starCount') or 0)
+        occupied_slots = int(row.get('occupied_slots') or 0)
+        return {
+            'roomId': row.get('room_id') or '',
+            'gameName': settings.get('gameName') or row.get('game_name') or row.get('room_id') or '',
+            'description': settings.get('description') or row.get('description') or '',
+            'protected': bool(row.get('password_salt') or row.get('password_hash')),
+            'playerCount': player_count,
+            'starCount': star_count,
+            'occupiedSlots': occupied_slots,
+            'openSlots': max(0, player_count - occupied_slots),
+            'paused': bool(state.get('paused')),
+            'running': bool(state.get('running', True)),
+            'settings': settings,
+            'clockHours': int(state.get('clockHours', 0)),
+            'speed': int(state.get('speed', settings.get('startingSpeed', 1) or 1)),
+            'started': bool(state.get('started')),
+            'seed': state.get('seed'),
+            'hostName': row.get('host_name') or '',
+            'loaded': False,
+            'connectedClients': 0,
+            'subscriberCount': 0,
+            'createdAt': _serialize_timestamp(row.get('created_at')),
+            'updatedAt': _serialize_timestamp(row.get('updated_at')),
+        }
+
+    def admin_overview(self):
+        with self.lock:
+            loaded_rooms = dict(self.rooms)
+        persisted_rows = self.store.list_room_summaries() if self.store and self.store.enabled else []
+        rooms = {row['room_id']: self._summary_from_persisted_row(row) for row in persisted_rows}
+        for room_id, room in loaded_rooms.items():
+            summary = room.admin_summary()
+            persisted = next((row for row in persisted_rows if row['room_id'] == room_id), None)
+            if persisted is not None:
+                summary['createdAt'] = _serialize_timestamp(persisted.get('created_at'))
+                summary['updatedAt'] = _serialize_timestamp(persisted.get('updated_at'))
+            else:
+                summary['createdAt'] = None
+                summary['updatedAt'] = None
+            rooms[room_id] = summary
+        room_list = sorted(
+            rooms.values(),
+            key=lambda item: (
+                0 if item.get('loaded') else 1,
+                -(item.get('clockHours') or 0),
+                item.get('roomId') or '',
+            ),
+        )
+        storage = self.store.describe_storage() if self.store and self.store.enabled else {
+            'enabled': False,
+            'mode': 'memory',
+            'gameCount': len(room_list),
+            'userCount': 0,
+            'membershipCount': 0,
+            'lastRoomUpdate': None,
+        }
+        storage['loadedRoomCount'] = len(loaded_rooms)
+        storage['visibleRoomCount'] = len(room_list)
+        storage['lastRoomUpdate'] = _serialize_timestamp(storage.get('lastRoomUpdate'))
+        return {
+            'rooms': room_list,
+            'storage': storage,
+        }
+
+    def admin_room_detail(self, room_id):
+        room = self.get(room_id)
+        if room is None:
+            return None
+        detail = room.admin_detail()
+        room_row = self.store.load_room(room_id) if self.store and self.store.enabled else None
+        detail['storage'] = {
+            'persisted': room_row is not None,
+            'createdAt': _serialize_timestamp((room_row or {}).get('created_at')),
+            'updatedAt': _serialize_timestamp((room_row or {}).get('updated_at')),
+        }
+        return detail
+
+    def admin_delete_room(self, room_id):
+        with self.lock:
+            room = self.rooms.pop(room_id, None)
+        deleted = room is not None
+        if self.store and self.store.enabled:
+            deleted = self.store.delete_room(room_id) or deleted
+        if not deleted:
+            raise CommandError('That room does not exist.')
+        return {'roomId': room_id, 'deleted': True}
+
+    def admin_toggle_pause(self, room_id):
+        room = self.get(room_id)
+        if room is None:
+            raise CommandError('That room does not exist.')
+        return room.admin_toggle_pause()
+
+    def admin_set_speed(self, room_id, speed):
+        room = self.get(room_id)
+        if room is None:
+            raise CommandError('That room does not exist.')
+        return room.admin_set_speed(speed)
+
+    def admin_update_settings(self, room_id, changes):
+        room = self.get(room_id)
+        if room is None:
+            raise CommandError('That room does not exist.')
+        return room.admin_update_settings(changes)
+
+    def admin_update_password(self, room_id, password):
+        room = self.get(room_id)
+        if room is None:
+            raise CommandError('That room does not exist.')
+        return room.admin_update_password(password)
+
+    def admin_save_room_changes(self, room_id, changes=None, password=None, password_supplied=False):
+        room = self.get(room_id)
+        if room is None:
+            raise CommandError('That room does not exist.')
+        return room.admin_save_changes(changes=changes, password=password, password_supplied=password_supplied)
 
     def tick_all(self):
         now = time.monotonic()
