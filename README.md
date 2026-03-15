@@ -70,6 +70,7 @@ Admin API safety:
 - By default, admin endpoints are only available from `localhost`, which is ideal when you run the console on the same PC or on the same AWS node over SSH
 - If you want to access admin endpoints remotely, set `ORIONS_REACH_ADMIN_KEY` on the server and pass the same value to `python admin_console.py --admin-key <value>`
 - In Docker Compose, the app now reads `ORIONS_REACH_ADMIN_KEY` from your shell or `.env` file instead of hardcoding it in the repo
+- A checked-in [.env.example](/D:/Coding Projects/Codex/Orion's Reach/.env.example) shows the expected variable; keep your real `.env` local and uncommitted
 
 ## What is included
 

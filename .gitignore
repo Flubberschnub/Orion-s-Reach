@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 server.out.log
 server.err.log
+.env
+.env.local
