@@ -1,0 +1,22 @@
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: orions-reach-proxy
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_started
+    environment:
+      ORIONS_REACH_DOMAIN: ${ORIONS_REACH_DOMAIN:?Set ORIONS_REACH_DOMAIN in .env before starting the production stack.}
+      ORIONS_REACH_ACME_EMAIL: ${ORIONS_REACH_ACME_EMAIL:?Set ORIONS_REACH_ACME_EMAIL in .env before starting the production stack.}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

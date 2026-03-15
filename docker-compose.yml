@@ -4,16 +4,14 @@ services:
     container_name: orions-reach-db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: orions_reach
-      POSTGRES_USER: orion
-      POSTGRES_PASSWORD: orion_dev_password
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: ${POSTGRES_DB:-orions_reach}
+      POSTGRES_USER: ${POSTGRES_USER:-orion}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-db-password}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U orion -d orions_reach"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-orion} -d ${POSTGRES_DB:-orions_reach}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -29,10 +27,10 @@ services:
     environment:
       ORIONS_REACH_HOST: 0.0.0.0
       ORIONS_REACH_PORT: 8765
-      ORIONS_REACH_DATABASE_URL: postgresql://orion:orion_dev_password@db:5432/orions_reach
+      ORIONS_REACH_DATABASE_URL: ${ORIONS_REACH_DATABASE_URL:-postgresql://${POSTGRES_USER:-orion}:${POSTGRES_PASSWORD:-change-me-db-password}@db:5432/${POSTGRES_DB:-orions_reach}}
       ORIONS_REACH_ADMIN_KEY: ${ORIONS_REACH_ADMIN_KEY:-}
     ports:
-      - "8765:8765"
+      - "${ORIONS_REACH_BIND_IP:-127.0.0.1}:${ORIONS_REACH_PUBLIC_PORT:-8765}:8765"
 
 volumes:
   postgres_data:

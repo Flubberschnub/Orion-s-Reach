@@ -5,3 +5,7 @@ server/__pycache__/
 server.err.log
 server.out.log
 .venv/
+.env
+.env.local
+.env.*
+!.env.example
