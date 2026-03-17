@@ -12,6 +12,7 @@ export const GAME_SETTINGS_DEFAULTS = {
   autoStart: 'manual',
   startingSpeed: 1,
   starsPerPlayer: 9,
+  mapArchetype: 'random',
   startingDistance: 'medium',
   resourceRichness: 'standard',
   gateBuild: 'standard',
@@ -136,6 +137,18 @@ export const CREATE_GAME_SECTIONS = [
         type: 'select',
         options: [6, 9, 12, 18, 24].map((value) => choice(value, value + ' Stars')),
         help: 'Controls galaxy scale directly. Total stars are players times this value.'
+      },
+      {
+        path: 'mapArchetype',
+        label: 'Map Archetype',
+        type: 'select',
+        options: [
+          choice('random', 'Random Archetype'),
+          choice('ring', 'Ring Galaxy'),
+          choice('twin_core', 'Twin Core'),
+          choice('archipelago', 'Archipelago')
+        ],
+        help: 'Controls the broad spatial structure of the galaxy before terrain and wormholes are layered in.'
       },
       {
         path: 'startingDistance',
@@ -411,6 +424,7 @@ export function normalizeGameSettings(input = {}) {
   settings.autoStart = ['manual', 'full'].includes(source.autoStart) ? source.autoStart : settings.autoStart;
   settings.startingSpeed = clampTicksPerHour(source.startingSpeed, settings.startingSpeed);
   settings.starsPerPlayer = [6, 9, 12, 18, 24].includes(parseInteger(source.starsPerPlayer, settings.starsPerPlayer)) ? parseInteger(source.starsPerPlayer, settings.starsPerPlayer) : settings.starsPerPlayer;
+  settings.mapArchetype = ['random', 'ring', 'twin_core', 'archipelago'].includes(source.mapArchetype) ? source.mapArchetype : settings.mapArchetype;
   settings.startingDistance = ['tight', 'medium', 'wide'].includes(source.startingDistance) ? source.startingDistance : settings.startingDistance;
   settings.resourceRichness = ['sparse', 'standard', 'abundant'].includes(source.resourceRichness) ? source.resourceRichness : settings.resourceRichness;
   settings.gateBuild = ['disabled', 'standard', 'cheap'].includes(source.gateBuild) ? source.gateBuild : settings.gateBuild;

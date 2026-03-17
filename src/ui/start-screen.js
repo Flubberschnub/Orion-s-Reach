@@ -40,7 +40,6 @@ export function initStartScreen() {
     app.dom.commanderName.value = sanitizePlayerName(app.dom.commanderName.value);
     savePreferredName(app.dom.commanderName.value);
   });
-  app.dom.localSkirmishBtn.addEventListener('click', enterLocalSkirmish);
 
   if (!app.dom.commanderName.value) {
     app.dom.commanderName.value = readPreferredName();
@@ -77,7 +76,7 @@ export function openStartScreen(options = {}) {
   }
   syncSettingDependencies();
   updatePlayerPreview();
-  setNotice(options.message || 'Create a multiplayer room with custom rules or join one already in progress.', options.message ? 'error' : 'info');
+  setNotice(options.message || 'Create a room with custom rules or join one already in progress.', options.message ? 'error' : 'info');
 }
 
 export function closeStartScreen() {
@@ -100,7 +99,6 @@ function cacheDom() {
   app.dom.joinRoomForm = app.dom.joinRoomForm || document.getElementById('joinRoomForm');
   app.dom.joinRoomCode = app.dom.joinRoomCode || document.getElementById('joinRoomCode');
   app.dom.joinRoomPassword = app.dom.joinRoomPassword || document.getElementById('joinRoomPassword');
-  app.dom.localSkirmishBtn = app.dom.localSkirmishBtn || document.getElementById('localSkirmishBtn');
 }
 
 function cacheDynamicDom() {
@@ -303,7 +301,6 @@ function setBusy(isBusy) {
   app.dom.joinRoomForm.querySelectorAll('button, input').forEach((element) => {
     element.disabled = isBusy;
   });
-  app.dom.localSkirmishBtn.disabled = isBusy;
 }
 
 function setNotice(message, tone) {
@@ -367,11 +364,4 @@ async function handleJoinSubmit(event) {
     setNotice(error.message || 'Unable to join that room.', 'error');
     setBusy(false);
   }
-}
-
-function enterLocalSkirmish() {
-  const url = new URL(window.location.href);
-  url.search = '';
-  url.searchParams.set('local', '1');
-  window.location.href = url.toString();
 }

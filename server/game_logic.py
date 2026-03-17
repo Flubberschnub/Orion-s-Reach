@@ -72,6 +72,10 @@ from .worldgen import (
     generate_stars,
     homeworld_anchor,
     initialize_relations,
+    point_in_terrain_region,
+    scan_range_multiplier_for_path,
+    scan_source_range_multiplier,
+    travel_time_multiplier_for_segment,
     seed_neutral_stars,
     too_close,
 )
@@ -461,9 +465,21 @@ def is_dark_galaxy_active(state):
     return False
 
 
-def reveal_visible_stars(state, point, range_limit, visible, queue):
+def effective_scan_range_for_pair(base_range, terrain_regions, source_point, target_point, source_star=None):
+    source_multiplier = scan_source_range_multiplier(terrain_regions, source_star)
+    path_multiplier = scan_range_multiplier_for_path(terrain_regions, source_point, target_point)
+    return base_range * source_multiplier * path_multiplier
+
+
+def reveal_visible_stars_from_source(state, source_point, source_star, base_range, terrain_regions, visible, queue):
+    max_range = base_range * scan_source_range_multiplier(terrain_regions, source_star)
     for star in state['stars']:
-        if visible.get(star['id']) or distance_to_point(star, point) > range_limit:
+        if visible.get(star['id']):
+            continue
+        if distance_to_point(star, source_point) > max_range:
+            continue
+        effective_range = effective_scan_range_for_pair(base_range, terrain_regions, source_point, star, source_star)
+        if distance_to_point(star, source_point) > effective_range:
             continue
         visible[star['id']] = True
         queue.append(star['id'])
@@ -481,7 +497,8 @@ def compute_visibility_data(state, player_id):
     if not player:
         return {'visible': {}, 'scanSources': []}
 
-    range_limit = scanning_range(player)
+    base_range = scanning_range(player)
+    terrain_regions = state.get('terrainRegions') or []
     visible = {}
     scan_sources = []
     relay_expanded = set()
@@ -499,12 +516,12 @@ def compute_visibility_data(state, player_id):
         if not star:
             return
         relay_expanded.add(star_id)
-        scan_sources.append({'x': star['x'], 'y': star['y'], 'z': star['z']})
-        reveal_visible_stars(state, star, range_limit, visible, queue)
+        scan_sources.append({'x': star['x'], 'y': star['y'], 'z': star['z'], 'starId': star_id})
+        reveal_visible_stars_from_source(state, star, star, base_range, terrain_regions, visible, queue)
 
     def add_point_scan_source(point):
-        scan_sources.append({'x': point['x'], 'y': point['y'], 'z': point['z']})
-        reveal_visible_stars(state, point, range_limit, visible, queue)
+        scan_sources.append({'x': point['x'], 'y': point['y'], 'z': point['z'], 'starId': None})
+        reveal_visible_stars_from_source(state, point, None, base_range, terrain_regions, visible, queue)
 
     for star in owned_stars_for(state, player_id):
         add_star_scan_source(star['id'])
@@ -527,6 +544,37 @@ def compute_visibility_data(state, player_id):
     return {'visible': visible, 'scanSources': scan_sources}
 
 
+def discover_terrain_region_ids_for_player(state, player_id, visibility_data=None):
+    regions = state.get('terrainRegions') or []
+    if not regions:
+        return set()
+    player = get_player(state, player_id)
+    if not player:
+        return set()
+
+    discovered = {sanitize_whole_number(region_id) for region_id in (player.get('terrainDiscoveries') or [])}
+    if not is_dark_galaxy_active(state):
+        discovered = {int(region.get('id', -1)) for region in regions if region.get('id') is not None}
+    else:
+        data = visibility_data or compute_visibility_data(state, player_id)
+        visible_star_ids = {int(star_id) for star_id, is_visible in data['visible'].items() if is_visible}
+        for region in regions:
+            region_id = sanitize_whole_number(region.get('id')) if region.get('id') is not None else -1
+            if region_id < 0:
+                continue
+            star_ids = [sanitize_whole_number(star_id) for star_id in (region.get('starIds') or [])]
+            if any(star_id in visible_star_ids for star_id in star_ids):
+                discovered.add(region_id)
+                continue
+            for source in data['scanSources']:
+                if point_in_terrain_region(source, region):
+                    discovered.add(region_id)
+                    break
+
+    player['terrainDiscoveries'] = sorted(discovered)
+    return set(discovered)
+
+
 def is_carrier_visible_to_player(state, carrier, player_id, visibility_data=None):
     if not carrier:
         return False
@@ -537,9 +585,15 @@ def is_carrier_visible_to_player(state, carrier, player_id, visibility_data=None
         return False
     data = visibility_data or compute_visibility_data(state, player_id)
     point = carrier_world_position(state, carrier)
-    range_limit = scanning_range(player)
+    base_range = scanning_range(player)
+    terrain_regions = state.get('terrainRegions') or []
     for source in data['scanSources']:
-        if distance_to_point(source, point) <= range_limit:
+        source_star = get_star(state, source.get('starId')) if source.get('starId') is not None else None
+        max_range = base_range * scan_source_range_multiplier(terrain_regions, source_star)
+        if distance_to_point(source, point) > max_range:
+            continue
+        effective_range = effective_scan_range_for_pair(base_range, terrain_regions, source, point, source_star)
+        if distance_to_point(source, point) <= effective_range:
             return True
     return False
 
@@ -556,7 +610,9 @@ def travel_hours(state, owner_id, from_id, to_id):
     speed = 26
     if from_star['gate'] and to_star['gate']:
         speed = (26 + get_player(state, owner_id)['tech']['propulsion'] * 8) * 2.6
-    return max(1, int(math.ceil(distance_between_stars(from_star, to_star) / speed)))
+    terrain_multiplier = travel_time_multiplier_for_segment(state.get('terrainRegions') or [], from_star, to_star)
+    duration = distance_between_stars(from_star, to_star) / speed
+    return max(1, int(math.ceil(duration * terrain_multiplier)))
 
 
 def can_travel_direct(state, owner_id, from_id, to_id):
@@ -624,15 +680,23 @@ def can_trade_with_player(state, actor_id, target_id):
     target_stars = owned_stars_for(state, target_id)
     if not target_stars:
         return False
-    range_limit = scanning_range(actor)
+    base_range = scanning_range(actor)
+    terrain_regions = state.get('terrainRegions') or []
     for owned_star in owned_stars_for(state, actor_id):
+        max_range = base_range * scan_source_range_multiplier(terrain_regions, owned_star)
         for target_star in target_stars:
-            if distance_between_stars(owned_star, target_star) <= range_limit:
+            if distance_between_stars(owned_star, target_star) > max_range:
+                continue
+            effective_range = effective_scan_range_for_pair(base_range, terrain_regions, owned_star, target_star, owned_star)
+            if distance_between_stars(owned_star, target_star) <= effective_range:
                 return True
     for carrier in carriers_for_owner(state, actor_id):
         point = carrier_world_position(state, carrier)
         for target_star in target_stars:
-            if distance_to_point(target_star, point) <= range_limit:
+            if distance_to_point(target_star, point) > base_range:
+                continue
+            effective_range = effective_scan_range_for_pair(base_range, terrain_regions, point, target_star, None)
+            if distance_to_point(target_star, point) <= effective_range:
                 return True
     return False
 

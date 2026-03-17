@@ -2,16 +2,6 @@
 
 Browser-based 3D grand strategy prototype inspired by Neptune's Pride.
 
-## Run Local Single-Player
-
-From the project folder:
-
-```powershell
-python -m http.server 8000
-```
-
-Then open [http://localhost:8000/index.html](http://localhost:8000/index.html) and choose `Local Skirmish` from the landing screen. You can also jump straight there with [http://localhost:8000/index.html?local=1](http://localhost:8000/index.html?local=1).
-
 ## Run Multiplayer
 
 For a quick in-memory server from the project folder:
@@ -31,7 +21,6 @@ Then open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) in your browser. The 
 
 - Create a new room with a room code, commander name, and player count
 - Join an existing room by room code and commander name
-- Drop into the original local single-player sandbox if you want an offline skirmish
 
 Notes:
 
@@ -40,7 +29,7 @@ Notes:
 - `docker compose up --build -d` starts both the app server and a Postgres database, so rooms, claimed empire slots, and token-based users survive server restarts.
 - New multiplayer rooms start paused so everyone can join before the host begins the match.
 - The first player to claim a room becomes the host for pause, speed, and new-game controls, and that host role is persisted with the room membership.
-- Room size is configurable from 2 to 24 players, and total stars scale with player count.
+- Room size is configurable from 2 to 24 players, total stars scale with player count, and hosts can now choose a broad map archetype for the generated galaxy.
 - In Docker, the app port now binds to `127.0.0.1:8765` by default so the raw game server is not exposed to the public internet by accident.
 - Postgres is no longer published on `5432`; if you need a SQL shell, use `docker compose exec db psql -U orion -d orions_reach` or the values from your `.env`.
 - Refreshing the same room in the same browser reuses that room's saved multiplayer token and attempts to reclaim the same empire.
@@ -88,6 +77,12 @@ If you want to host from your home PC without exposing your home IP or opening r
 ```powershell
 Copy-Item .env.example .env
 docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml up --build -d
+```
+
+To consistently restart that same stack without leaving old services behind, use:
+
+```powershell
+.\scripts\redeploy-cloudflare.ps1
 ```
 
 Setup flow:
@@ -142,7 +137,7 @@ Admin API safety:
 - Stars with Economy, Industry, Science, natural resources, warp gates, and terraforming-based upgrade discounts
 - Carriers with ship transfer, direct travel, queued waypoints, and wormholes
 - Seven tech tracks
-- AI empires, diplomacy, tech sharing, intel board, and local save support
+- AI empires, diplomacy, tech sharing, and an intel board
 - Server-authoritative multiplayer rooms with configurable 2-24 player galaxy generation
 
 ## Project layout
@@ -160,7 +155,7 @@ Admin API safety:
 - `src/game/systems.js`: hourly simulation, combat, research, production, and AI behavior
 - `src/render/scene.js`: 3D map rendering, camera projection, and scene drawing
 - `src/ui/hud.js`: side panels, overlays, tabs, and inspector rendering
-- `src/ui/start-screen.js`: landing-screen flow for hosting, joining, and local skirmish entry
+- `src/ui/start-screen.js`: landing-screen flow for hosting and joining multiplayer rooms
 - `src/input/controller.js`: DOM events, pointer controls, and action routing
 - `admin_console.py`: dependency-free terminal UI for admin room inspection and control
 - `multiplayer_server.py`: authoritative HTTP/SSE multiplayer server entrypoint

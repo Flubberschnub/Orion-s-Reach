@@ -132,7 +132,7 @@ function ensureSpeedOptions() {
 
 function describeNetworkStatus() {
   if (!app.net.enabled) {
-    return "Single-Player";
+    return "Lobby Preview";
   }
   const role = app.net.host ? "Host" : "Client";
   const status = app.net.connected ? role : "Reconnecting";
@@ -142,15 +142,18 @@ function describeNetworkStatus() {
 }
 
 function updateMultiplayerControls() {
+  const preRoomLocked = !app.net.enabled;
   const hostLocked = app.net.enabled && !app.net.host;
-  const saveLocked = app.net.enabled;
-  const hostOnlyTitle = hostLocked ? "Host only in multiplayer." : "";
-  const saveTitle = saveLocked ? "Unavailable in multiplayer." : "";
+  const disableRoomControls = preRoomLocked || hostLocked;
+  const controlTitle = preRoomLocked
+    ? "Join or host a room first."
+    : hostLocked
+      ? "Host only in multiplayer."
+      : "";
 
-  setControlDisabled(app.dom.pauseBtn, hostLocked, hostOnlyTitle);
-  setControlDisabled(app.dom.speedSelect, hostLocked, hostOnlyTitle);
-  document.querySelectorAll('[data-action="advance-24"], [data-action="new-game"]').forEach((button) => setControlDisabled(button, hostLocked, hostOnlyTitle));
-  document.querySelectorAll('[data-action="save-game"]').forEach((button) => setControlDisabled(button, saveLocked, saveTitle));
+  setControlDisabled(app.dom.pauseBtn, disableRoomControls, controlTitle);
+  setControlDisabled(app.dom.speedSelect, disableRoomControls, controlTitle);
+  document.querySelectorAll('[data-action="advance-24"], [data-action="new-game"]').forEach((button) => setControlDisabled(button, disableRoomControls, controlTitle));
 }
 
 function setControlDisabled(button, disabled, title) {
@@ -275,6 +278,7 @@ function renderStarSelection(star) {
   const dockedCarriers = dockedCarriersAtStar(app.state, star.id);
   const human = getPlayer(app.state, HUMAN_PLAYER_ID);
   const resourcePlayer = owner || human;
+  const terrainSummary = describeStarTerrain(star);
   const gateConstructionEnabled = !app.state.config || !app.state.config.settings || app.state.config.settings.gateBuild !== "disabled";
   const actions = canManage
     ? [
@@ -290,6 +294,7 @@ function renderStarSelection(star) {
     '<div class="selection-card compact-card">',
     '<div class="selection-title">' + escapeHtml(star.name) + '</div>',
     '<div class="selection-meta">' + (owner ? escapeHtml(owner.name) : "Unclaimed") + (star.gate ? " - Warp gate" : " - No gate") + '</div>',
+    terrainSummary ? '<div class="selection-meta">Terrain: ' + escapeHtml(terrainSummary) + '</div>' : '',
     '<div class="metrics-grid compact-metrics-grid">',
     metricBlock("Ships", totalDefendingShipsAtStar(app.state, star)),
     metricBlock("Owner", owner ? owner.name.split(" ")[0] : "Neutral"),
@@ -531,6 +536,42 @@ function renderOverviewTab() {
       }).join("") +
     '</div>'
   ].join("");
+}
+
+function terrainTypeDisplay(type) {
+  if (type === 'warp_current') {
+    return 'Warp Current';
+  }
+  if (type === 'sparse_void') {
+    return 'Sparse Void';
+  }
+  if (type === 'nebula') {
+    return 'Nebula';
+  }
+  return titleCase(String(type || 'terrain').replace(/_/g, ' '));
+}
+
+function describeStarTerrain(star) {
+  const regionIds = Array.isArray(star && star.terrainRegionIds) ? star.terrainRegionIds : [];
+  if (!regionIds.length) {
+    return '';
+  }
+  const terrainRegions = Array.isArray(app.state.terrainRegions) ? app.state.terrainRegions : [];
+  const regionsById = {};
+  const seenLabels = {};
+  terrainRegions.forEach((region) => {
+    regionsById[region.id] = region;
+  });
+  return regionIds.map((regionId) => {
+    const region = regionsById[regionId];
+    return region ? terrainTypeDisplay(region.type) : '';
+  }).filter((label) => {
+    if (!label || seenLabels[label]) {
+      return false;
+    }
+    seenLabels[label] = true;
+    return true;
+  }).join(', ');
 }
 
 function renderEmpireBatchUpgradePanel(human) {
@@ -850,5 +891,4 @@ function actionButton(action, label, data, enabled) {
   }).join(' ');
   return '<button class="action-btn' + (enabled ? ' primary' : '') + '" data-action="' + action + '" ' + attrs + (enabled ? '' : ' disabled') + '>' + escapeHtml(label) + '</button>';
 }
-
 

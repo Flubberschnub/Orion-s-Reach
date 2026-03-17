@@ -2,6 +2,7 @@ import copy
 
 from .game_logic import (
     compute_visibility_data,
+    discover_terrain_region_ids_for_player,
     get_scan_sharing_config,
     is_carrier_visible_to_player,
     is_dark_galaxy_active,
@@ -41,6 +42,7 @@ def serialize_state_for_player(state, viewer_player_id):
     original_players = copy.deepcopy(snapshot['players'])
     viewer_visibility = compute_visibility_data(state, viewer_player_id) if is_dark_galaxy_active(state) else None
     visible_carrier_ids = None
+    visible_terrain_region_ids = discover_terrain_region_ids_for_player(state, viewer_player_id, viewer_visibility)
     if viewer_visibility is not None:
         visible_carrier_ids = {
             carrier['id'] for carrier in state['carriers']
@@ -60,10 +62,13 @@ def serialize_state_for_player(state, viewer_player_id):
             player['queuedResearchFocus'] = None
             player['researchProgress'] = 0
         player['stats'] = None
+        player['terrainDiscoveries'] = sorted(visible_terrain_region_ids) if old_id == viewer_player_id else []
         snapshot['players'].append(player)
+    allowed_terrain_region_ids = set(visible_terrain_region_ids)
     for star in snapshot['stars']:
         star['ownerId'] = remap_owner_id(star['ownerId'], old_to_new)
         star['invaderOwnerId'] = remap_owner_id(star['invaderOwnerId'], old_to_new)
+        star['terrainRegionIds'] = [region_id for region_id in star.get('terrainRegionIds', []) if region_id in allowed_terrain_region_ids]
     if visible_carrier_ids is not None:
         snapshot['carriers'] = [carrier for carrier in snapshot['carriers'] if carrier['id'] in visible_carrier_ids]
     for carrier in snapshot['carriers']:
@@ -85,6 +90,10 @@ def serialize_state_for_player(state, viewer_player_id):
         request['toId'] = remap_owner_id(request.get('toId'), old_to_new)
     for bulletin in snapshot.get('bulletins', []):
         bulletin['authorId'] = remap_owner_id(bulletin.get('authorId'), old_to_new)
+    snapshot['terrainRegions'] = [
+        region for region in snapshot.get('terrainRegions', [])
+        if region.get('id') in allowed_terrain_region_ids
+    ]
     snapshot['selection'] = None
     snapshot['visibility'] = {}
     return snapshot

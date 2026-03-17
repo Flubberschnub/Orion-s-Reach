@@ -10,6 +10,7 @@ import {
   isCarrierVisible,
   isDarkGalaxyActive,
   scanningRange,
+  scanningRangeForSource,
   starToPoint,
   totalDefendingShipsAtStar
 } from "../game/model.js";
@@ -49,6 +50,7 @@ export function renderScene() {
   app.ui.hitTargets = [];
   const camera = cameraState();
   drawGalaxyRings(ctx, camera);
+  drawTerrainRegions(ctx, camera);
   drawWormholes(ctx, camera);
   drawRoutes(ctx, camera);
   drawStars(ctx, camera);
@@ -136,6 +138,91 @@ function drawBackground(ctx) {
     ctx.fill();
   });
   ctx.globalAlpha = 1;
+}
+
+function terrainStyle(regionType) {
+  if (regionType === 'warp_current') {
+    return {
+      fill: 'rgba(54, 214, 255, 0.10)',
+      stroke: 'rgba(121, 229, 255, 0.38)',
+      label: 'rgba(226, 252, 255, 0.84)',
+      lineDash: [10, 8]
+    };
+  }
+  if (regionType === 'sparse_void') {
+    return {
+      fill: 'rgba(114, 129, 164, 0.08)',
+      stroke: 'rgba(206, 220, 247, 0.28)',
+      label: 'rgba(241, 246, 255, 0.80)',
+      lineDash: [4, 10]
+    };
+  }
+  return {
+    fill: 'rgba(102, 100, 255, 0.10)',
+    stroke: 'rgba(174, 182, 255, 0.36)',
+    label: 'rgba(239, 241, 255, 0.86)',
+    lineDash: []
+  };
+}
+
+function projectTerrainOutline(camera, region) {
+  const points = [];
+  const angle = Number(region.angle) || 0;
+  const cosAngle = Math.cos(angle);
+  const sinAngle = Math.sin(angle);
+  const sampleCount = 44;
+  for (let index = 0; index <= sampleCount; index += 1) {
+    const theta = index / sampleCount * Math.PI * 2;
+    const localX = Math.cos(theta) * region.radiusX;
+    const localZ = Math.sin(theta) * region.radiusZ;
+    const projected = projectPoint(camera, {
+      x: region.x + localX * cosAngle - localZ * sinAngle,
+      y: region.y || 0,
+      z: region.z + localX * sinAngle + localZ * cosAngle
+    });
+    if (projected) {
+      points.push(projected);
+    }
+  }
+  return points;
+}
+
+function drawTerrainRegions(ctx, camera) {
+  const regions = Array.isArray(app.state.terrainRegions) ? app.state.terrainRegions : [];
+  regions.forEach((region) => {
+    const outline = projectTerrainOutline(camera, region);
+    if (outline.length < 12) {
+      return;
+    }
+    const style = terrainStyle(region.type);
+    ctx.save();
+    ctx.fillStyle = style.fill;
+    ctx.strokeStyle = style.stroke;
+    ctx.lineWidth = 1.5;
+    ctx.shadowBlur = 8;
+    ctx.shadowColor = style.stroke;
+    if (style.lineDash && style.lineDash.length) {
+      ctx.setLineDash(style.lineDash);
+    }
+    ctx.beginPath();
+    ctx.moveTo(outline[0].x, outline[0].y);
+    for (let index = 1; index < outline.length; index += 1) {
+      ctx.lineTo(outline[index].x, outline[index].y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    const center = projectPoint(camera, { x: region.x, y: region.y || 0, z: region.z });
+    if (center && app.ui.camera.distance < 1380) {
+      ctx.fillStyle = style.label;
+      ctx.font = "12px 'Segoe UI'";
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
+      ctx.fillText(region.label || 'Terrain', center.x, center.y - 10);
+    }
+    ctx.restore();
+  });
 }
 
 function drawGalaxyRings(ctx, camera) {
@@ -343,7 +430,7 @@ function drawSelectionHints(ctx, camera) {
   if (app.state.selection.type === "star") {
     const star = getStar(app.state, app.state.selection.id);
     const owner = star && star.ownerId !== null ? getPlayer(app.state, star.ownerId) : human;
-    drawProjectedCircle(ctx, camera, star, scanningRange(owner), "rgba(124, 217, 255, 0.44)", 2.1, 12, [10, 6]);
+    drawProjectedCircle(ctx, camera, star, scanningRangeForSource(app.state, owner, star), "rgba(124, 217, 255, 0.44)", 2.1, 12, [10, 6]);
     drawProjectedCircle(ctx, camera, star, hyperspaceRange(owner), "rgba(158, 247, 211, 0.52)", 2.4, 14, []);
   } else {
     const carrier = getCarrier(app.state, app.state.selection.id);

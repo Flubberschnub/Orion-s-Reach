@@ -48,6 +48,7 @@ def default_game_settings(player_count=DEFAULT_PLAYER_COUNT):
         'autoStart': 'manual',
         'startingSpeed': 1,
         'starsPerPlayer': STARS_PER_PLAYER,
+        'mapArchetype': 'random',
         'startingDistance': 'medium',
         'resourceRichness': 'standard',
         'gateBuild': 'standard',
@@ -104,6 +105,7 @@ def sanitize_game_settings(payload=None, player_count=None):
     settings['autoStart'] = sanitize_choice(raw.get('autoStart'), {'manual', 'full'}, settings['autoStart'])
     settings['startingSpeed'] = sanitize_ticks_per_hour(raw.get('startingSpeed'), settings['startingSpeed'])
     settings['starsPerPlayer'] = int(clamp(sanitize_whole_number(raw.get('starsPerPlayer')) or settings['starsPerPlayer'], 6, 24))
+    settings['mapArchetype'] = sanitize_choice(raw.get('mapArchetype'), {'random', 'ring', 'twin_core', 'archipelago'}, settings['mapArchetype'])
     settings['startingDistance'] = sanitize_choice(raw.get('startingDistance'), DISTANCE_SETTING_MULTIPLIERS.keys(), settings['startingDistance'])
     settings['resourceRichness'] = sanitize_choice(raw.get('resourceRichness'), RESOURCE_RICHNESS_OFFSETS.keys(), settings['resourceRichness'])
     settings['gateBuild'] = sanitize_choice(raw.get('gateBuild'), {'disabled', 'standard', 'cheap'}, settings['gateBuild'])

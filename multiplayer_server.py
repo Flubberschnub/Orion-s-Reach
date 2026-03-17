@@ -32,9 +32,18 @@ MANAGER = RoomManager(store=PERSISTENCE)
 
 class OrionRequestHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
+        self._disable_cache_for_static = False
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
+    def end_headers(self):
+        if self._disable_cache_for_static:
+            self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+            self.send_header('Pragma', 'no-cache')
+            self.send_header('Expires', '0')
+        super().end_headers()
+
     def do_GET(self):
+        self._disable_cache_for_static = False
         parsed = urlparse(self.path)
         if parsed.path == '/api/status':
             self.send_json({
@@ -57,6 +66,7 @@ class OrionRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == '/api/admin/room':
             self.handle_admin_room(parsed)
             return
+        self._disable_cache_for_static = True
         super().do_GET()
 
     def do_POST(self):

@@ -21,6 +21,12 @@ import {
   seededRandom
 } from "../core/utils.js";
 
+const TERRAIN_SEGMENT_SAMPLE_COUNT = 9;
+const NEBULA_SCAN_PENALTY = 0.35;
+const WARP_CURRENT_FULL_TRAVEL_MULTIPLIER = 0.75;
+const WARP_CURRENT_PARTIAL_TRAVEL_MULTIPLIER = 0.9;
+const SPARSE_VOID_SOURCE_SCAN_BONUS = 0.12;
+
 export function createNewGame(seed) {
   const rng = seededRandom(seed);
   const state = {
@@ -45,6 +51,7 @@ export function createNewGame(seed) {
     stars: [],
     carriers: [],
     wormholes: [],
+    terrainRegions: [],
     visibility: {}
   };
 
@@ -199,7 +206,8 @@ function generateStars(rng) {
       homeworld: false,
       invaderOwnerId: null,
       invaderShips: 0,
-      naturalResources: generateNaturalResources(rng)
+      naturalResources: generateNaturalResources(rng),
+      terrainRegionIds: []
     });
   }
   return stars;
@@ -347,6 +355,7 @@ export function normalizeGameState(state) {
   state.mailThreads = state.mailThreads || [];
   state.allianceRequests = state.allianceRequests || [];
   state.visibility = state.visibility || {};
+  state.terrainRegions = Array.isArray(state.terrainRegions) ? state.terrainRegions : [];
   state.players = state.players || [];
   state.stars = state.stars || [];
   state.carriers = state.carriers || [];
@@ -366,6 +375,7 @@ export function normalizeGameState(state) {
     player.researchProgress = focusHidden ? 0 : sanitizeResearchProgress(player.researchProgress);
     player.hostilityUntil = player.hostilityUntil || {};
     player.scanSharing = normalizeScanSharingMap(player.scanSharing);
+    player.terrainDiscoveries = Array.isArray(player.terrainDiscoveries) ? player.terrainDiscoveries.map((regionId) => sanitizeWholeNumber(regionId)) : [];
   });
 
   state.mailThreads = state.mailThreads
@@ -427,7 +437,23 @@ export function normalizeGameState(state) {
   state.stars.forEach((star) => {
     star.shipProgress = sanitizeResearchProgress(star.shipProgress);
     star.naturalResources = sanitizeNaturalResources(star.naturalResources, state.seed, star);
+    star.terrainRegionIds = Array.isArray(star.terrainRegionIds) ? star.terrainRegionIds.map((regionId) => sanitizeWholeNumber(regionId)) : [];
   });
+
+  state.terrainRegions = state.terrainRegions
+    .filter((region) => region)
+    .map((region) => ({
+      id: sanitizeWholeNumber(region.id),
+      type: typeof region.type === 'string' ? region.type : 'nebula',
+      label: String(region.label || '').trim().slice(0, 32) || 'Terrain',
+      x: Number(region.x) || 0,
+      y: Number(region.y) || 0,
+      z: Number(region.z) || 0,
+      radiusX: Math.max(40, Number(region.radiusX) || 0),
+      radiusZ: Math.max(40, Number(region.radiusZ) || 0),
+      angle: Number(region.angle) || 0,
+      starIds: Array.isArray(region.starIds) ? region.starIds.map((starId) => sanitizeWholeNumber(starId)) : []
+    }));
 
   state.carriers.forEach((carrier) => {
     carrier.route = normalizeRoute(carrier.route);
@@ -474,13 +500,97 @@ export function isDarkGalaxyActive(state) {
   return false;
 }
 
-function revealVisibleStars(state, point, range, visible, queue) {
-  for (let starIndex = 0; starIndex < state.stars.length; starIndex += 1) {
-    if (distanceToPoint(state.stars[starIndex], point) > range || visible[state.stars[starIndex].id]) {
+function pointInTerrainRegion(point, region) {
+  const radiusX = Math.max(1, Number(region && region.radiusX) || 1);
+  const radiusZ = Math.max(1, Number(region && region.radiusZ) || 1);
+  const angle = Number(region && region.angle) || 0;
+  const dx = (Number(point && point.x) || 0) - (Number(region && region.x) || 0);
+  const dz = (Number(point && point.z) || 0) - (Number(region && region.z) || 0);
+  const cosAngle = Math.cos(-angle);
+  const sinAngle = Math.sin(-angle);
+  const localX = dx * cosAngle - dz * sinAngle;
+  const localZ = dx * sinAngle + dz * cosAngle;
+  return (localX * localX) / (radiusX * radiusX) + (localZ * localZ) / (radiusZ * radiusZ) <= 1;
+}
+
+function terrainRegionsForStar(state, star, terrainType = null) {
+  const regionIds = Array.isArray(star && star.terrainRegionIds) ? star.terrainRegionIds : [];
+  if (!regionIds.length) {
+    return [];
+  }
+  const regionSet = {};
+  for (let index = 0; index < regionIds.length; index += 1) {
+    regionSet[regionIds[index]] = true;
+  }
+  return (Array.isArray(state.terrainRegions) ? state.terrainRegions : []).filter((region) => {
+    return regionSet[region.id] && (!terrainType || region.type === terrainType);
+  });
+}
+
+function hasTerrainType(state, star, terrainType) {
+  return terrainRegionsForStar(state, star, terrainType).length > 0;
+}
+
+function terrainSegmentOverlapRatio(region, startPoint, endPoint, samples = TERRAIN_SEGMENT_SAMPLE_COUNT) {
+  const sampleCount = Math.max(2, Math.floor(samples));
+  let insideCount = 0;
+  for (let index = 0; index < sampleCount; index += 1) {
+    const ratio = index / (sampleCount - 1);
+    const point = {
+      x: (Number(startPoint && startPoint.x) || 0) + ((Number(endPoint && endPoint.x) || 0) - (Number(startPoint && startPoint.x) || 0)) * ratio,
+      y: (Number(startPoint && startPoint.y) || 0) + ((Number(endPoint && endPoint.y) || 0) - (Number(startPoint && startPoint.y) || 0)) * ratio,
+      z: (Number(startPoint && startPoint.z) || 0) + ((Number(endPoint && endPoint.z) || 0) - (Number(startPoint && startPoint.z) || 0)) * ratio
+    };
+    if (pointInTerrainRegion(point, region)) {
+      insideCount += 1;
+    }
+  }
+  return insideCount / sampleCount;
+}
+
+function terrainOverlapRatioForType(state, terrainType, startPoint, endPoint, samples = TERRAIN_SEGMENT_SAMPLE_COUNT) {
+  let best = 0;
+  const terrainRegions = Array.isArray(state.terrainRegions) ? state.terrainRegions : [];
+  for (let index = 0; index < terrainRegions.length; index += 1) {
+    const region = terrainRegions[index];
+    if (region.type !== terrainType) {
       continue;
     }
-    visible[state.stars[starIndex].id] = true;
-    queue.push(state.stars[starIndex].id);
+    best = Math.max(best, terrainSegmentOverlapRatio(region, startPoint, endPoint, samples));
+  }
+  return best;
+}
+
+function scanSourceRangeMultiplier(state, sourceStar = null) {
+  if (sourceStar && hasTerrainType(state, sourceStar, "sparse_void")) {
+    return 1 + SPARSE_VOID_SOURCE_SCAN_BONUS;
+  }
+  return 1;
+}
+
+function scanRangeMultiplierForPath(state, sourcePoint, targetPoint) {
+  const overlap = terrainOverlapRatioForType(state, "nebula", sourcePoint, targetPoint);
+  return clamp(1 - overlap * NEBULA_SCAN_PENALTY, 0.45, 1);
+}
+
+function effectiveScanRangeForPair(state, baseRange, sourcePoint, targetPoint, sourceStar = null) {
+  return baseRange * scanSourceRangeMultiplier(state, sourceStar) * scanRangeMultiplierForPath(state, sourcePoint, targetPoint);
+}
+
+function revealVisibleStarsFromSource(state, sourcePoint, sourceStar, baseRange, visible, queue) {
+  const maxRange = baseRange * scanSourceRangeMultiplier(state, sourceStar);
+  for (let index = 0; index < state.stars.length; index += 1) {
+    const star = state.stars[index];
+    const distance = distanceToPoint(star, sourcePoint);
+    if (visible[star.id] || distance > maxRange) {
+      continue;
+    }
+    const effectiveRange = effectiveScanRangeForPair(state, baseRange, sourcePoint, star, sourceStar);
+    if (distance > effectiveRange) {
+      continue;
+    }
+    visible[star.id] = true;
+    queue.push(star.id);
   }
 }
 
@@ -498,7 +608,7 @@ function computeVisibilityData(state, playerId) {
     return { visible: {}, scanSources: [] };
   }
 
-  const range = scanningRange(player);
+  const baseRange = scanningRange(player);
   const visible = {};
   const scanSources = [];
   const relayExpanded = {};
@@ -522,13 +632,13 @@ function computeVisibilityData(state, playerId) {
       return;
     }
     relayExpanded[starId] = true;
-    scanSources.push({ x: star.x, y: star.y, z: star.z });
-    revealVisibleStars(state, star, range, visible, queue);
+    scanSources.push({ x: star.x, y: star.y, z: star.z, starId });
+    revealVisibleStarsFromSource(state, star, star, baseRange, visible, queue);
   }
 
   function addPointScanSource(point) {
-    scanSources.push({ x: point.x, y: point.y, z: point.z });
-    revealVisibleStars(state, point, range, visible, queue);
+    scanSources.push({ x: point.x, y: point.y, z: point.z, starId: null });
+    revealVisibleStarsFromSource(state, point, null, baseRange, visible, queue);
   }
 
   const owned = ownedStarsFor(state, playerId);
@@ -751,6 +861,26 @@ export function computePower(state, playerId) {
   return Math.round(stats.ships + stats.industry * 4 + stats.economy * 2 + techPower * 8);
 }
 
+function travelTimeMultiplierForSegment(state, fromStar, toStar) {
+  if (!fromStar || !toStar) {
+    return 1;
+  }
+  const overlap = terrainOverlapRatioForType(state, "warp_current", fromStar, toStar);
+  if (overlap <= 0) {
+    return 1;
+  }
+  const fromRegions = terrainRegionsForStar(state, fromStar, "warp_current").map((region) => region.id);
+  const toRegions = terrainRegionsForStar(state, toStar, "warp_current").map((region) => region.id);
+  const sharedCurrent = fromRegions.some((regionId) => toRegions.includes(regionId));
+  if (sharedCurrent && overlap >= 0.55) {
+    return WARP_CURRENT_FULL_TRAVEL_MULTIPLIER;
+  }
+  if (overlap >= 0.18 || fromRegions.length || toRegions.length) {
+    return WARP_CURRENT_PARTIAL_TRAVEL_MULTIPLIER;
+  }
+  return 1;
+}
+
 export function travelHours(state, ownerId, fromId, toId) {
   const from = getStar(state, fromId);
   const to = getStar(state, toId);
@@ -761,7 +891,8 @@ export function travelHours(state, ownerId, fromId, toId) {
   if (from.gate && to.gate) {
     speed = (26 + getPlayer(state, ownerId).tech.propulsion * 8) * 2.6;
   }
-  return Math.max(1, Math.ceil(distanceBetweenStars(from, to) / speed));
+  const duration = distanceBetweenStars(from, to) / speed;
+  return Math.max(1, Math.ceil(duration * travelTimeMultiplierForSegment(state, from, to)));
 }
 
 export function canTravelDirect(state, ownerId, fromId, toId) {
@@ -818,6 +949,10 @@ export function starToPoint(star) {
 
 export function scanningRange(player) {
   return 170 + player.tech.scanning * 55;
+}
+
+export function scanningRangeForSource(state, player, sourceStar = null) {
+  return scanningRange(player) * scanSourceRangeMultiplier(state, sourceStar);
 }
 
 export function hyperspaceRange(player) {
@@ -909,14 +1044,20 @@ export function canTradeWithPlayer(state, actorId, targetId) {
   if (!targetStars.length) {
     return false;
   }
-  const range = scanningRange(actor);
+  const baseRange = scanningRange(actor);
   for (let starIndex = 0; starIndex < state.stars.length; starIndex += 1) {
     const star = state.stars[starIndex];
     if (star.ownerId !== actorId) {
       continue;
     }
+    const maxRange = baseRange * scanSourceRangeMultiplier(state, star);
     for (let targetIndex = 0; targetIndex < targetStars.length; targetIndex += 1) {
-      if (distanceBetweenStars(star, targetStars[targetIndex]) <= range) {
+      const targetStar = targetStars[targetIndex];
+      const distance = distanceBetweenStars(star, targetStar);
+      if (distance > maxRange) {
+        continue;
+      }
+      if (distance <= effectiveScanRangeForPair(state, baseRange, star, targetStar, star)) {
         return true;
       }
     }
@@ -925,7 +1066,12 @@ export function canTradeWithPlayer(state, actorId, targetId) {
   for (let carrierIndex = 0; carrierIndex < carriers.length; carrierIndex += 1) {
     const point = carrierWorldPosition(state, carriers[carrierIndex]);
     for (let targetIndex = 0; targetIndex < targetStars.length; targetIndex += 1) {
-      if (distanceToPoint(targetStars[targetIndex], point) <= range) {
+      const targetStar = targetStars[targetIndex];
+      const distance = distanceToPoint(targetStar, point);
+      if (distance > baseRange) {
+        continue;
+      }
+      if (distance <= effectiveScanRangeForPair(state, baseRange, point, targetStar, null)) {
         return true;
       }
     }
@@ -1008,8 +1154,16 @@ export function isCarrierVisible(state, carrier) {
     ? state._visibilityScanSources
     : computeVisibilityData(state, HUMAN_PLAYER_ID).scanSources;
   const point = carrierWorldPosition(state, carrier);
-  const range = scanningRange(getPlayer(state, HUMAN_PLAYER_ID));
-  return scanSources.some((source) => distanceToPoint(source, point) <= range);
+  const baseRange = scanningRange(getPlayer(state, HUMAN_PLAYER_ID));
+  return scanSources.some((source) => {
+    const sourceStar = source.starId !== null && source.starId !== undefined ? getStar(state, source.starId) : null;
+    const maxRange = baseRange * scanSourceRangeMultiplier(state, sourceStar);
+    const distance = distanceToPoint(source, point);
+    if (distance > maxRange) {
+      return false;
+    }
+    return distance <= effectiveScanRangeForPair(state, baseRange, source, point, sourceStar);
+  });
 }
 
 export function naturalResourcesValue(star) {
