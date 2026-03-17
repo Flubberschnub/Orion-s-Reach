@@ -955,6 +955,41 @@ export function scanningRangeForSource(state, player, sourceStar = null) {
   return scanningRange(player) * scanSourceRangeMultiplier(state, sourceStar);
 }
 
+export function scanFootprintPoints(state, player, sourceStar, samples = 64, iterations = 8) {
+  if (!sourceStar || !player) {
+    return [];
+  }
+  const sourcePoint = starToPoint(sourceStar);
+  const maxRange = scanningRangeForSource(state, player, sourceStar);
+  const points = [];
+  const sampleCount = Math.max(16, Math.floor(samples));
+  const iterationCount = Math.max(4, Math.floor(iterations));
+  for (let index = 0; index <= sampleCount; index += 1) {
+    const angle = index / sampleCount * Math.PI * 2;
+    let low = 0;
+    let high = maxRange;
+    for (let iteration = 0; iteration < iterationCount; iteration += 1) {
+      const radius = (low + high) * 0.5;
+      const targetPoint = {
+        x: sourcePoint.x + Math.cos(angle) * radius,
+        y: sourcePoint.y,
+        z: sourcePoint.z + Math.sin(angle) * radius
+      };
+      if (radius <= effectiveScanRangeForPair(state, scanningRange(player), sourcePoint, targetPoint, sourceStar)) {
+        low = radius;
+      } else {
+        high = radius;
+      }
+    }
+    points.push({
+      x: sourcePoint.x + Math.cos(angle) * low,
+      y: sourcePoint.y,
+      z: sourcePoint.z + Math.sin(angle) * low
+    });
+  }
+  return points;
+}
+
 export function hyperspaceRange(player) {
   return 170 + player.tech.propulsion * 70;
 }

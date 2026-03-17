@@ -5,7 +5,7 @@ import time
 from .common import sanitize_ticks_per_hour
 from .config import HOST_ONLY_COMMANDS, REAL_MS_PER_GAME_HOUR
 from .errors import CommandError
-from .game_logic import advance_game_hour, apply_command, create_new_game, set_player_control, update_player_stats
+from .game_logic import advance_game_hour, apply_command, create_new_game, normalize_runtime_state, set_player_control, update_player_stats
 from .settings import sanitize_game_settings
 from .views import create_perspective_mapping, serialize_state_for_player
 
@@ -66,7 +66,7 @@ class Room:
         self.password_salt = password_salt
         self.password_hash = password_hash
         self.player_count = self.settings['playerCount']
-        self.state = state or create_new_game(int(time.time() * 1000), player_count=self.player_count, start_paused=True, settings=self.settings)
+        self.state = normalize_runtime_state(state or create_new_game(int(time.time() * 1000), player_count=self.player_count, start_paused=True, settings=self.settings))
         self.memberships = memberships or {}
         self.participants = {}
         self.subscribers = {}

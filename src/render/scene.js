@@ -10,6 +10,7 @@ import {
   isCarrierVisible,
   isDarkGalaxyActive,
   scanningRange,
+  scanFootprintPoints,
   scanningRangeForSource,
   starToPoint,
   totalDefendingShipsAtStar
@@ -430,7 +431,17 @@ function drawSelectionHints(ctx, camera) {
   if (app.state.selection.type === "star") {
     const star = getStar(app.state, app.state.selection.id);
     const owner = star && star.ownerId !== null ? getPlayer(app.state, star.ownerId) : human;
-    drawProjectedCircle(ctx, camera, star, scanningRangeForSource(app.state, owner, star), "rgba(124, 217, 255, 0.44)", 2.1, 12, [10, 6]);
+    const rawScanRange = scanningRange(owner);
+    const terrainScanRange = scanningRangeForSource(app.state, owner, star);
+    const scanFootprint = scanFootprintPoints(app.state, owner, star);
+    const scanModified = scanFootprint.some((point) => Math.abs(Math.hypot(point.x - star.x, point.z - star.z) - rawScanRange) > 4);
+    if (scanModified) {
+      drawProjectedCircle(ctx, camera, star, rawScanRange, "rgba(124, 217, 255, 0.16)", 1.2, 0, [5, 7]);
+    }
+    drawProjectedLoop(ctx, camera, scanFootprint, "rgba(124, 217, 255, 0.48)", 2.1, 12, [10, 6]);
+    if (!scanModified && Math.abs(terrainScanRange - rawScanRange) > 2) {
+      drawProjectedCircle(ctx, camera, star, terrainScanRange, "rgba(124, 217, 255, 0.48)", 2.1, 12, [10, 6]);
+    }
     drawProjectedCircle(ctx, camera, star, hyperspaceRange(owner), "rgba(158, 247, 211, 0.52)", 2.4, 14, []);
   } else {
     const carrier = getCarrier(app.state, app.state.selection.id);
@@ -449,7 +460,10 @@ function drawSelectionHints(ctx, camera) {
   }
 }
 
-function drawProjectedCircle(ctx, camera, center, radius, strokeStyle, lineWidth, shadowBlur, lineDash) {
+function drawProjectedLoop(ctx, camera, points, strokeStyle, lineWidth, shadowBlur, lineDash) {
+  if (!Array.isArray(points) || points.length < 3) {
+    return;
+  }
   ctx.save();
   ctx.strokeStyle = strokeStyle;
   ctx.lineWidth = lineWidth || 1;
@@ -460,13 +474,8 @@ function drawProjectedCircle(ctx, camera, center, radius, strokeStyle, lineWidth
   }
   ctx.beginPath();
   let started = false;
-  for (let index = 0; index <= 48; index += 1) {
-    const angle = index / 48 * Math.PI * 2;
-    const projected = projectPoint(camera, {
-      x: center.x + Math.cos(angle) * radius,
-      y: center.y,
-      z: center.z + Math.sin(angle) * radius
-    });
+  for (let index = 0; index < points.length; index += 1) {
+    const projected = projectPoint(camera, points[index]);
     if (!projected) {
       started = false;
       continue;
@@ -480,6 +489,19 @@ function drawProjectedCircle(ctx, camera, center, radius, strokeStyle, lineWidth
   }
   ctx.stroke();
   ctx.restore();
+}
+
+function drawProjectedCircle(ctx, camera, center, radius, strokeStyle, lineWidth, shadowBlur, lineDash) {
+  const points = [];
+  for (let index = 0; index <= 48; index += 1) {
+    const angle = index / 48 * Math.PI * 2;
+    points.push({
+      x: center.x + Math.cos(angle) * radius,
+      y: center.y,
+      z: center.z + Math.sin(angle) * radius
+    });
+  }
+  drawProjectedLoop(ctx, camera, points, strokeStyle, lineWidth, shadowBlur, lineDash);
 }
 
 function isSelected(type, id) {

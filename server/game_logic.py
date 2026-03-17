@@ -452,6 +452,70 @@ def compute_power(state, player_id):
     return int(round(stats['ships'] + stats['industry'] * 4 + stats['economy'] * 2 + tech_power * 8))
 
 
+def default_trust_value(first_id, second_id):
+    return 0.35 + abs(math.sin((first_id + 1) * (second_id + 2))) * 0.2
+
+
+def relation_between(state, first_id, second_id):
+    if first_id is None or second_id is None:
+        return 'neutral'
+    player = get_player(state, first_id)
+    if not player:
+        return 'neutral'
+    relations = player.get('relations') or {}
+    return relations.get(second_id, relations.get(str(second_id), 'neutral'))
+
+
+def trust_between(state, first_id, second_id):
+    if first_id is None or second_id is None:
+        return 0.5
+    player = get_player(state, first_id)
+    if not player:
+        return default_trust_value(first_id, second_id)
+    trust_map = player.get('trust') or {}
+    raw_value = trust_map.get(second_id, trust_map.get(str(second_id)))
+    if raw_value is None:
+        return default_trust_value(first_id, second_id)
+    try:
+        return clamp(float(raw_value), 0, 1)
+    except (TypeError, ValueError):
+        return default_trust_value(first_id, second_id)
+
+
+def normalize_runtime_state(state):
+    players = state.get('players') or []
+    total_players = len(players)
+    for player in players:
+        player_id = sanitize_whole_number(player.get('id'))
+        player['id'] = player_id
+        normalized_relations = {}
+        normalized_trust = {}
+        normalized_hostility = {}
+        relations = player.get('relations') or {}
+        trust_map = player.get('trust') or {}
+        hostility_map = player.get('hostilityUntil') or {}
+        for other_id in range(total_players):
+            if other_id == player_id:
+                continue
+            relation = relations.get(other_id, relations.get(str(other_id), 'neutral'))
+            normalized_relations[other_id] = sanitize_choice(relation, {'neutral', 'truce', 'war', 'alliance'}, 'neutral')
+            raw_trust = trust_map.get(other_id, trust_map.get(str(other_id)))
+            if raw_trust is None:
+                normalized_trust[other_id] = default_trust_value(player_id, other_id)
+            else:
+                try:
+                    normalized_trust[other_id] = clamp(float(raw_trust), 0, 1)
+                except (TypeError, ValueError):
+                    normalized_trust[other_id] = default_trust_value(player_id, other_id)
+            raw_until = hostility_map.get(other_id, hostility_map.get(str(other_id)))
+            if raw_until is not None:
+                normalized_hostility[other_id] = sanitize_whole_number(raw_until)
+        player['relations'] = normalized_relations
+        player['trust'] = normalized_trust
+        player['hostilityUntil'] = normalized_hostility
+    return state
+
+
 def has_match_started(state):
     return bool(state and (state.get('started') or state.get('clockHours', 0) > 0 or not state.get('paused', False)))
 
@@ -635,13 +699,13 @@ def carrier_world_position(state, carrier):
 
 
 def are_allied(state, first_id, second_id):
-    return first_id is not None and second_id is not None and get_player(state, first_id)['relations'][second_id] == 'alliance'
+    return first_id is not None and second_id is not None and relation_between(state, first_id, second_id) == 'alliance'
 
 
 def is_hostile(state, first_id, second_id):
     if second_id is None:
         return True
-    return get_player(state, first_id)['relations'][second_id] == 'war'
+    return relation_between(state, first_id, second_id) == 'war'
 
 
 def can_upgrade_star(player, star, field):
@@ -717,8 +781,10 @@ def set_player_control(state, player_id, is_human):
 def adjust_trust(state, first_id, second_id, delta):
     first_player = get_player(state, first_id)
     second_player = get_player(state, second_id)
-    first_player['trust'][second_id] = clamp(first_player['trust'][second_id] + delta, 0, 1)
-    second_player['trust'][first_id] = clamp(second_player['trust'][first_id] + delta * 0.72, 0, 1)
+    first_player.setdefault('trust', {})
+    second_player.setdefault('trust', {})
+    first_player['trust'][second_id] = clamp(trust_between(state, first_id, second_id) + delta, 0, 1)
+    second_player['trust'][first_id] = clamp(trust_between(state, second_id, first_id) + delta * 0.72, 0, 1)
 
 
 def set_symmetric_relation(state, first_id, second_id, relation):
@@ -1034,7 +1100,7 @@ def request_alliance(state, actor_id, target_id):
     target = get_player(state, target_id)
     if not target or target.get('defeated'):
         raise CommandError('That empire cannot answer diplomacy right now.')
-    if actor['relations'][target_id] == 'alliance':
+    if relation_between(state, actor_id, target_id) == 'alliance':
         raise CommandError('You are already allied.')
     reverse_request = find_pending_alliance_request(state, target_id, actor_id)
     if reverse_request:
@@ -1081,7 +1147,7 @@ def ai_accepts_relation(state, actor_id, ai_id, relation):
         return False
     actor_power = compute_power(state, actor_id)
     ai_power = compute_power(state, ai_id)
-    trust = get_player(state, actor_id)['trust'][ai_id]
+    trust = trust_between(state, actor_id, ai_id)
     if relation == 'alliance':
         return trust > 0.45 or actor_power > ai_power * 1.08
     if relation == 'truce':
@@ -1108,7 +1174,7 @@ def gift_credits(state, actor_id, target_id, amount):
 def share_tech(state, actor_id, target_id, tech_id):
     actor = get_player(state, actor_id)
     other = get_player(state, target_id)
-    if actor['relations'][target_id] != 'alliance':
+    if relation_between(state, actor_id, target_id) != 'alliance':
         raise CommandError('Only allies will accept direct tech sharing.')
     if not can_trade_with_player(state, actor_id, target_id):
         raise CommandError('Trade scanning rules prevent that exchange right now.')
@@ -1506,7 +1572,7 @@ def ai_diplomacy(state, ai):
     for index, other in enumerate(state['players']):
         if index == ai['id'] or other['defeated']:
             continue
-        relation = ai['relations'][index]
+        relation = relation_between(state, ai['id'], index)
         other_power = compute_power(state, index)
         roll = random_from_state(state)
         if relation == 'war' and ai_power < other_power * 0.8 and roll > 0.6:
