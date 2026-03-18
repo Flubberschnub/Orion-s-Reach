@@ -57,6 +57,7 @@ import {
   formatRate,
   formatResearchProgress,
   hexToRgba,
+  sanitizeWholeNumber,
   titleCase
 } from "../core/utils.js";
 
@@ -181,6 +182,7 @@ function captureFocusedField() {
     value: active.value,
     start: typeof active.selectionStart === "number" ? active.selectionStart : null,
     end: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+    liveRender: active.dataset.liveRender === "true",
     withinSelection: app.dom.selectionContent.contains(active),
     selectionKey: selectionStateKey(app.state.selection),
     withinTab: app.dom.tabContent.contains(active),
@@ -252,6 +254,9 @@ function selectionStateKey(selection) {
 
 function shouldFreezeTabRender(snapshot) {
   if (!snapshot || !snapshot.withinTab) {
+    return false;
+  }
+  if (snapshot.liveRender) {
     return false;
   }
   if (snapshot.activeTab !== app.ui.activeTab) {
@@ -423,46 +428,94 @@ function renderStatsOverlay() {
 }
 
 function renderEmpireStatsPopup() {
-  const alive = app.state.players.filter((player) => !player.defeated).length;
+  const intel = getIntelState();
+  const contacts = getIntelContacts();
+  const focusTarget = intel.focusTargetId !== null ? getPlayer(app.state, intel.focusTargetId) : null;
+  const players = app.state.players.slice().sort((first, second) => compareIntelProfiles(buildEmpireIntelProfile(first), buildEmpireIntelProfile(second)));
   return [
     '<div class="stats-overview-grid">',
     intelCard("Galactic Time", formatClock(app.state.clockHours)),
     intelCard("Next Cycle", app.state.productionCountdown + 'h'),
-    intelCard("Empires Active", alive + ' / ' + app.state.players.length),
+    intelCard("Focus", focusTarget ? focusTarget.name.split(' ')[0] : 'None'),
+    intelCard("Contacts", contacts.length),
     '</div>',
-    '<div class="stats-empire-grid">' + app.state.players.slice().sort((first, second) => {
-      return computePower(app.state, second.id) - computePower(app.state, first.id);
-    }).map((player) => renderEmpireStatsCard(player)).join("") + '</div>'
+    '<div class="stats-empire-grid">' + players.map((player) => renderEmpireStatsCard(player)).join("") + '</div>'
   ].join("");
 }
 
 function renderEmpireStatsCard(player) {
-  const stats = player.stats || computePlayerStats(app.state, player.id);
-  const creditsCycle = stats.economy * (6 + player.tech.banking * 2);
-  const shipsCycle = shipsProducedPerCycle(player, stats);
-  const researchCycle = researchProducedPerCycle(app.state, player, stats);
-  const researchTick = researchProducedPerTick(app.state, player, stats);
+  const profile = buildEmpireIntelProfile(player);
+  if (profile.exact) {
+    return [
+      '<div class="selection-card compact-card empire-stats-card">',
+      '<div class="empire-stats-header">',
+      '<div class="empire-stats-title"><span class="empire-color-chip" style="background:' + escapeHtml(player.color) + '; box-shadow: 0 0 0 1px ' + escapeHtml(hexToRgba(player.color, 0.32)) + ';"></span><div><strong>' + escapeHtml(player.name) + '</strong><span class="selection-meta">Command view - ' + escapeHtml(describeResearchPlan(player)) + '</span></div></div>',
+      '<span class="pill-tag">Exact</span>',
+      '</div>',
+      '<div class="metrics-grid compact-metrics-grid">',
+      metricBlock("Stars", profile.stats.stars),
+      metricBlock("Ships", profile.stats.ships),
+      metricBlock("Carriers", profile.stats.carriers),
+      metricBlock("Economy", profile.stats.economy),
+      metricBlock("Industry", profile.stats.industry),
+      metricBlock("Science", profile.stats.science),
+      '</div>',
+      '<div class="stats-line-list">',
+      statsLine("Credits", formatRate(profile.creditsCycle / PRODUCTION_CYCLE_HOURS) + ' / tick', profile.creditsCycle + ' / cycle'),
+      statsLine("Ships", formatRate(profile.shipsCycle / PRODUCTION_CYCLE_HOURS) + ' / tick', formatRate(profile.shipsCycle) + ' / cycle'),
+      statsLine("Research", formatRate(profile.researchCycle / PRODUCTION_CYCLE_HOURS) + ' / tick', formatRate(profile.researchCycle) + ' / cycle'),
+      statsLine("Research Progress", player.researchFocus ? formatResearchProgress(player.researchProgress) + ' / ' + researchCostForTech(app.state, player.researchFocus, player.tech[player.researchFocus]) : 'Hidden', player.researchFocus ? 'Toward ' + titleCase(player.researchFocus) : 'Research hidden'),
+      '</div>',
+      '<div class="tech-pill-row">' + renderExactTechPills(player) + '</div>',
+      '</div>'
+    ].join("");
+  }
+  if (!profile.known) {
+    return [
+      '<div class="selection-card compact-card empire-stats-card">',
+      '<div class="empire-stats-header">',
+      '<div class="empire-stats-title"><span class="empire-color-chip" style="background:' + escapeHtml(player.color) + '; box-shadow: 0 0 0 1px ' + escapeHtml(hexToRgba(player.color, 0.18)) + ';"></span><div><strong>' + escapeHtml(player.name) + '</strong><span class="selection-meta">No confirmed intelligence yet.</span></div></div>',
+      '<span class="pill-tag">Unknown</span>',
+      '</div>',
+      '<div class="metrics-grid compact-metrics-grid">',
+      metricBlock("Stars", '?'),
+      metricBlock("Ships", '?'),
+      metricBlock("Carriers", '?'),
+      metricBlock("Economy", '?'),
+      metricBlock("Industry", '?'),
+      metricBlock("Science", '?'),
+      '</div>',
+      '<div class="stats-line-list">',
+      statsLine("Credits", 'Unknown', 'No estimate'),
+      statsLine("Ships", 'Unknown', 'No estimate'),
+      statsLine("Research", 'Unknown', 'No estimate'),
+      statsLine("Research Clue", 'Unclear', 'Await contact or focused reads'),
+      '</div>',
+      '<div class="tech-pill-row"><span class="selection-meta">No confirmed tech profile.</span></div>',
+      '</div>'
+    ].join("");
+  }
   return [
     '<div class="selection-card compact-card empire-stats-card">',
     '<div class="empire-stats-header">',
-    '<div class="empire-stats-title"><span class="empire-color-chip" style="background:' + escapeHtml(player.color) + '; box-shadow: 0 0 0 1px ' + escapeHtml(hexToRgba(player.color, 0.32)) + ';"></span><div><strong>' + escapeHtml(player.name) + '</strong><span class="selection-meta">' + (player.defeated ? 'Defeated' : 'Operational') + ' - ' + escapeHtml(describeResearchPlan(player)) + '</span></div></div>',
-    '<span class="pill-tag">' + computePower(app.state, player.id) + ' pts</span>',
+    '<div class="empire-stats-title"><span class="empire-color-chip" style="background:' + escapeHtml(player.color) + '; box-shadow: 0 0 0 1px ' + escapeHtml(hexToRgba(player.color, 0.18)) + ';"></span><div><strong>' + escapeHtml(player.name) + '</strong><span class="selection-meta">' + escapeHtml(profile.contact.focused ? 'Focused read' : 'Observed intel') + ' - ' + escapeHtml(describeIntelRecency(profile.contact.lastSeenHour, false)) + '</span></div></div>',
+    '<span class="pill-tag">' + escapeHtml(profile.contact.focused ? 'Focused' : 'Observed') + '</span>',
     '</div>',
     '<div class="metrics-grid compact-metrics-grid">',
-    metricBlock("Stars", stats.stars),
-    metricBlock("Ships", stats.ships),
-    metricBlock("Carriers", stats.carriers),
-    metricBlock("Economy", stats.economy),
-    metricBlock("Industry", stats.industry),
-    metricBlock("Science", stats.science),
+    metricBlock("Known Stars", profile.knownStars.length),
+    metricBlock("Known Ships", profile.knownShips),
+    metricBlock("Known Carriers", profile.knownCarriers.length),
+    metricBlock("Known Eco", profile.knownEconomy),
+    metricBlock("Known Ind", profile.knownIndustry),
+    metricBlock("Known Sci", profile.knownScience),
     '</div>',
     '<div class="stats-line-list">',
-    statsLine("Credits", formatRate(creditsCycle / PRODUCTION_CYCLE_HOURS) + ' / tick', creditsCycle + ' / cycle'),
-    statsLine("Ships", formatRate(shipsProducedPerTick(player, stats)) + ' / tick', formatRate(shipsCycle) + ' / cycle'),
-    statsLine("Research", formatRate(researchTick) + ' / tick', formatRate(researchCycle) + ' / cycle'),
-    statsLine("Research Progress", player.researchFocus ? formatResearchProgress(player.researchProgress) + ' / ' + researchCostForTech(app.state, player.researchFocus, player.tech[player.researchFocus]) : 'Hidden', player.researchFocus ? 'Toward ' + titleCase(player.researchFocus) : 'Research hidden'),
+    statsLine("Credits", formatIntelRangeForTick(profile.creditsCycleRange), formatIntelRangeForCycle(profile.creditsCycleRange)),
+    statsLine("Ships", formatIntelRangeForTick(profile.shipsCycleRange), formatIntelRangeForCycle(profile.shipsCycleRange)),
+    statsLine("Research", formatIntelRangeForTick(profile.researchCycleRange), formatIntelRangeForCycle(profile.researchCycleRange)),
+    statsLine("Research Clue", describeResearchFocusEstimate(profile.contact.researchFocusEstimate), profile.contact.focused ? 'Focused estimate' : 'Background estimate'),
     '</div>',
-    '<div class="tech-pill-row">' + TECHS.map((tech) => '<span class="pill-tag">' + tech.name.charAt(0) + String(player.tech[tech.id]) + '</span>').join("") + '</div>',
+    '<div class="tech-pill-row">' + renderEstimatedTechPills(profile.contact) + '</div>',
     '</div>'
   ].join("");
 }
@@ -811,31 +864,359 @@ function renderDiplomacyBulletin() {
 }
 
 function renderIntelTab() {
-  const intel = app.state.intel || { focusTargetId: null, stars: [], carriers: [], players: [] };
-  const contacts = intel.players.filter((entry) => entry.playerId !== HUMAN_PLAYER_ID);
+  const intel = getIntelState();
+  const contacts = getIntelContacts();
   const focusTarget = intel.focusTargetId !== null ? getPlayer(app.state, intel.focusTargetId) : null;
+  const subtabs = [
+    { id: 'ledger', label: 'Empire Ledger' },
+    { id: 'contacts', label: 'Empire Contacts' },
+    { id: 'tech', label: 'Tech Estimates' },
+    { id: 'stars', label: 'Stars' },
+    { id: 'carriers', label: 'Carriers' }
+  ];
+  let body = '';
+  if (app.ui.intelSubtab === 'contacts') {
+    body = renderIntelContactsSubtab();
+  } else if (app.ui.intelSubtab === 'tech') {
+    body = renderIntelTechSubtab();
+  } else if (app.ui.intelSubtab === 'stars') {
+    body = renderIntelStarsSubtab();
+  } else if (app.ui.intelSubtab === 'carriers') {
+    body = renderIntelCarriersSubtab();
+  } else {
+    body = renderIntelLedgerSubtab();
+  }
+
   app.dom.tabContent.innerHTML = [
-    '<div class="selection-card compact-card"><strong class="selection-title">Intelligence Board</strong><div class="selection-meta">Direct scan still governs live visibility. This board keeps the last confirmed stars, carrier sightings, and empire contacts your scanners have observed.</div><div class="stats-overview-grid">' +
-      intelCard('Focus', focusTarget ? focusTarget.name.split(' ')[0] : 'None') +
-      intelCard('Contacts', contacts.length) +
-      intelCard('Stars Logged', intel.stars.length) +
-      intelCard('Carriers Logged', intel.carriers.length) +
-    '</div></div>',
-    '<div class="selection-card compact-card"><div class="compact-section-header"><strong>Empire Ledger</strong><span class="pill-tag">' + app.state.players.length + '</span></div><div class="selection-meta">This board tracks total stars, fleets, carriers, hourly ship output, and approximate military strength for every surviving empire.</div><div class="compact-list">' + app.state.players.map((player) => {
-      return '<div class="table-like compact-table-like">' +
-        '<div class="table-cell"><strong>' + escapeHtml(player.name) + '</strong><div class="small-print">' + escapeHtml(player.researchFocus ? titleCase(player.researchFocus) : 'Research Hidden') + '</div></div>' +
-        '<div class="table-cell">Stars<br><strong>' + player.stats.stars + '</strong></div>' +
-        '<div class="table-cell">Ships<br><strong>' + player.stats.ships + '</strong></div>' +
-        '<div class="table-cell">Carriers<br><strong>' + player.stats.carriers + '</strong></div>' +
-        '<div class="table-cell">Ship/tick<br><strong>' + formatRate(shipsProducedPerTick(player, player.stats)) + '</strong></div>' +
-        '<div class="table-cell">Power<br><strong>' + computePower(app.state, player.id) + '</strong></div>' +
-      '</div>';
-    }).join("") + '</div></div>',
-    '<div class="selection-card compact-card"><div class="compact-section-header"><strong>Empire Contacts</strong><span class="pill-tag">' + contacts.length + '</span></div><div class="selection-meta">Choose one rival to monitor closely. Focus improves the reliability of your passive tech readouts.</div><div class="compact-list">' + (contacts.length ? contacts.map((entry) => renderIntelContactRow(entry)).join('') : '<div class="selection-meta">No foreign contacts logged yet.</div>') + '</div></div>',
-    '<div class="selection-card compact-card"><div class="compact-section-header"><strong>Tech Estimates</strong><span class="pill-tag">' + contacts.length + '</span></div><div class="selection-meta">Focused empires get tighter ranges and a likely research clue. Everyone else stays fuzzy.</div><div class="compact-list">' + (contacts.length ? contacts.map((entry) => renderIntelEstimateRow(entry)).join('') : '<div class="selection-meta">No tech estimates available yet.</div>') + '</div></div>',
-    '<div class="selection-card compact-card"><div class="compact-section-header"><strong>Observed Stars</strong><span class="pill-tag">' + intel.stars.length + '</span></div><div class="selection-meta">Visible entries are current. Hidden entries remain as your last confirmed readout.</div><div class="compact-list">' + (intel.stars.length ? intel.stars.map((entry) => renderIntelStarRow(entry)).join('') : '<div class="selection-meta">No stars logged yet.</div>') + '</div></div>',
-    '<div class="selection-card compact-card"><div class="compact-section-header"><strong>Carrier Sightings</strong><span class="pill-tag">' + intel.carriers.length + '</span></div><div class="selection-meta">Transit routes remain the last known estimate from the moment your scanners had contact.</div><div class="compact-list">' + (intel.carriers.length ? intel.carriers.map((entry) => renderIntelCarrierRow(entry)).join('') : '<div class="selection-meta">No carrier sightings recorded yet.</div>') + '</div></div>'
-  ].join("");
+    '<div class="selection-card compact-card diplomacy-shell-card">' +
+      '<div class="panel-heading compact-inline-heading"><span>Intelligence Board</span><span class="selection-meta">Last confirmed contacts, focused estimates, and remembered sightings.</span></div>' +
+      '<div class="intel-grid compact-intel-grid">' +
+        intelCard('Focus', focusTarget ? focusTarget.name.split(' ')[0] : 'None') +
+        intelCard('Contacts', contacts.length) +
+        intelCard('Stars Logged', intel.stars.length) +
+        intelCard('Carriers Logged', intel.carriers.length) +
+      '</div>' +
+      '<div class="tab-substrip">' + subtabs.map((tab) => {
+        return '<button class="micro-btn' + (tab.id === (app.ui.intelSubtab || 'ledger') ? ' active' : '') + '" data-action="set-intel-subtab" data-tab="' + tab.id + '">' + escapeHtml(tab.label) + '</button>';
+      }).join('') + '</div>' +
+    '</div>',
+    body
+  ].join('');
+}
+
+function getIntelState() {
+  return app.state.intel || { focusTargetId: null, stars: [], carriers: [], players: [] };
+}
+
+function getIntelContacts() {
+  return getIntelState().players.filter((entry) => entry.playerId !== HUMAN_PLAYER_ID);
+}
+
+function getIntelContactEntry(playerId) {
+  return getIntelContacts().find((entry) => entry.playerId === playerId) || null;
+}
+
+function knownIntelStarsForPlayer(playerId) {
+  return getIntelState().stars.filter((entry) => entry.ownerId === playerId);
+}
+
+function knownIntelCarriersForPlayer(playerId) {
+  return getIntelState().carriers.filter((entry) => entry.ownerId === playerId);
+}
+
+function compareIntelProfiles(first, second) {
+  if (first.exact !== second.exact) {
+    return first.exact ? -1 : 1;
+  }
+  if (first.known !== second.known) {
+    return first.known ? -1 : 1;
+  }
+  if ((first.contact && first.contact.focused) !== (second.contact && second.contact.focused)) {
+    return first.contact && first.contact.focused ? -1 : 1;
+  }
+  return String(first.player.name || '').localeCompare(String(second.player.name || ''));
+}
+
+function estimateOutputRange(total, estimate, base, step) {
+  if (total <= 0) {
+    return { low: 0, high: 0 };
+  }
+  if (!estimate) {
+    return null;
+  }
+  return {
+    low: total * (base + estimate.low * step),
+    high: total * (base + estimate.high * step)
+  };
+}
+
+function formatIntelRange(low, high) {
+  if (low === null || low === undefined || high === null || high === undefined) {
+    return 'Unknown';
+  }
+  if (Math.abs(low - high) < 0.001) {
+    return formatRate(high);
+  }
+  return formatRate(low) + '-' + formatRate(high);
+}
+
+function formatIntelRangeForTick(range) {
+  if (!range) {
+    return 'Unknown';
+  }
+  return formatIntelRange(range.low / PRODUCTION_CYCLE_HOURS, range.high / PRODUCTION_CYCLE_HOURS) + ' / tick';
+}
+
+function formatIntelRangeForCycle(range) {
+  if (!range) {
+    return 'No estimate';
+  }
+  return formatIntelRange(range.low, range.high) + ' / cycle';
+}
+
+function buildEmpireIntelProfile(player) {
+  if (player.id === HUMAN_PLAYER_ID) {
+    const stats = player.stats || computePlayerStats(app.state, player.id);
+    return {
+      player,
+      exact: true,
+      known: true,
+      stats,
+      creditsCycle: stats.economy * (6 + player.tech.banking * 2),
+      shipsCycle: shipsProducedPerCycle(player, stats),
+      researchCycle: researchProducedPerCycle(app.state, player, stats),
+      contact: null
+    };
+  }
+  const contact = getIntelContactEntry(player.id);
+  if (!contact) {
+    return { player, exact: false, known: false, contact: null };
+  }
+  const knownStars = knownIntelStarsForPlayer(player.id);
+  const knownCarriers = knownIntelCarriersForPlayer(player.id);
+  const knownShips = knownStars.reduce((total, entry) => total + entry.ships, 0) + knownCarriers.reduce((total, entry) => total + entry.ships, 0);
+  const knownEconomy = knownStars.reduce((total, entry) => total + entry.economy, 0);
+  const knownIndustry = knownStars.reduce((total, entry) => total + entry.industry, 0);
+  const knownScience = knownStars.reduce((total, entry) => total + entry.science, 0);
+  const techEstimates = contact.techEstimates || {};
+  const experimentationEstimate = isTechEnabled(app.state, 'experimentation') ? techEstimates.experimentation : { low: 0, high: 0 };
+  return {
+    player,
+    exact: false,
+    known: true,
+    contact,
+    knownStars,
+    knownCarriers,
+    knownShips,
+    knownEconomy,
+    knownIndustry,
+    knownScience,
+    creditsCycleRange: estimateOutputRange(knownEconomy, techEstimates.banking, 6, 2),
+    shipsCycleRange: estimateOutputRange(knownIndustry, techEstimates.manufacturing, 2, 1),
+    researchCycleRange: estimateOutputRange(knownScience, experimentationEstimate, 2, 1)
+  };
+}
+
+function renderExactTechPills(player) {
+  return TECHS.map((tech) => '<span class="pill-tag">' + tech.name.charAt(0) + String(player.tech[tech.id]) + '</span>').join('');
+}
+
+function renderEstimatedTechPills(contact) {
+  const estimates = (contact && contact.techEstimates) || {};
+  const pills = TECHS.map((tech) => formatTechEstimatePill(tech, estimates[tech.id])).filter(Boolean);
+  return pills.length ? pills.join('') : '<span class="selection-meta">No enabled tech estimates for this room.</span>';
+}
+
+function renderIntelLedgerSubtab() {
+  const players = app.state.players.slice().sort((first, second) => compareIntelProfiles(buildEmpireIntelProfile(first), buildEmpireIntelProfile(second)));
+  return '<div class="selection-card compact-card">' +
+    '<div class="compact-section-header"><strong>Empire Ledger</strong><span class="pill-tag">' + players.length + '</span></div>' +
+    '<div class="selection-meta">Self entries stay exact. Other empires only show what your last confirmed intel can support.</div>' +
+    '<div class="compact-list">' + players.map((player) => renderIntelLedgerRow(player)).join('') + '</div>' +
+  '</div>';
+}
+
+function renderIntelContactsSubtab() {
+  const contacts = getIntelContacts();
+  return '<div class="selection-card compact-card">' +
+    '<div class="compact-section-header"><strong>Empire Contacts</strong><span class="pill-tag">' + contacts.length + '</span></div>' +
+    '<div class="selection-meta">Choose one rival to monitor closely. Focus improves the reliability of your passive tech readouts.</div>' +
+    '<div class="compact-list">' + (contacts.length ? contacts.map((entry) => renderIntelContactRow(entry)).join('') : '<div class="selection-meta">No foreign contacts logged yet.</div>') + '</div>' +
+  '</div>';
+}
+
+function renderIntelTechSubtab() {
+  const contacts = getIntelContacts();
+  return '<div class="selection-card compact-card">' +
+    '<div class="compact-section-header"><strong>Tech Estimates</strong><span class="pill-tag">' + contacts.length + '</span></div>' +
+    '<div class="selection-meta">Focused empires get tighter ranges and a likely research clue. Everyone else stays fuzzy.</div>' +
+    '<div class="compact-list">' + (contacts.length ? contacts.map((entry) => renderIntelEstimateRow(entry)).join('') : '<div class="selection-meta">No tech estimates available yet.</div>') + '</div>' +
+  '</div>';
+}
+
+function renderIntelStarsSubtab() {
+  const intel = getIntelState();
+  const filters = app.ui.intelFilters.stars;
+  const filtered = intel.stars.filter((entry) => matchesIntelStarFilters(entry, filters));
+  return '<div class="selection-card compact-card">' +
+    '<div class="panel-heading compact-inline-heading"><span>Observed Stars</span><div class="panel-tools"><button class="micro-btn" data-action="clear-intel-filters" data-section="stars">Clear Filters</button></div></div>' +
+    '<div class="selection-meta">Filter remembered stars by last known name, owner, infrastructure, resources, or current visibility.</div>' +
+    renderIntelStarFilterFields(filters) +
+    '<div class="compact-section-header"><strong>Matches</strong><span class="pill-tag">' + filtered.length + ' / ' + intel.stars.length + '</span></div>' +
+    '<div class="compact-list">' + (filtered.length ? filtered.map((entry) => renderIntelStarRow(entry)).join('') : '<div class="selection-meta">No stars match the current filters.</div>') + '</div>' +
+  '</div>';
+}
+
+function renderIntelCarriersSubtab() {
+  const intel = getIntelState();
+  const filters = app.ui.intelFilters.carriers;
+  const filtered = intel.carriers.filter((entry) => matchesIntelCarrierFilters(entry, filters));
+  return '<div class="selection-card compact-card">' +
+    '<div class="panel-heading compact-inline-heading"><span>Carrier Sightings</span><div class="panel-tools"><button class="micro-btn" data-action="clear-intel-filters" data-section="carriers">Clear Filters</button></div></div>' +
+    '<div class="selection-meta">Filter remembered carriers by name, owner, status, ship count, or whether they are visible now.</div>' +
+    renderIntelCarrierFilterFields(filters) +
+    '<div class="compact-section-header"><strong>Matches</strong><span class="pill-tag">' + filtered.length + ' / ' + intel.carriers.length + '</span></div>' +
+    '<div class="compact-list">' + (filtered.length ? filtered.map((entry) => renderIntelCarrierRow(entry)).join('') : '<div class="selection-meta">No carriers match the current filters.</div>') + '</div>' +
+  '</div>';
+}
+
+function renderIntelOwnerOptions(selectedValue, includeUnclaimed) {
+  const options = ['<option value="all"' + (selectedValue === 'all' ? ' selected' : '') + '>All owners</option>'];
+  if (includeUnclaimed) {
+    options.push('<option value="unclaimed"' + (selectedValue === 'unclaimed' ? ' selected' : '') + '>Unclaimed</option>');
+  }
+  app.state.players.forEach((player) => {
+    const value = String(player.id);
+    options.push('<option value="' + value + '"' + (selectedValue === value ? ' selected' : '') + '>' + escapeHtml(player.name) + '</option>');
+  });
+  return options.join('');
+}
+
+function renderIntelStarFilterFields(filters) {
+  return '<div class="route-order-grid compact-form-grid">' +
+    '<label class="field-stack"><span class="small-print">Name</span><input class="field-input compact-field-input" data-field="intel-star-filter-name" data-live-render="true" id="intelStarFilterName" type="text" value="' + escapeHtml(filters.name || '') + '"></label>' +
+    '<label class="field-stack"><span class="small-print">Owner</span><select class="field-input compact-field-input" data-field="intel-star-filter-owner" data-live-render="true" id="intelStarFilterOwner">' + renderIntelOwnerOptions(filters.owner || 'all', true) + '</select></label>' +
+    '<label class="field-stack"><span class="small-print">Min Infra</span><input class="field-input compact-field-input" data-field="intel-star-filter-infra-min" data-live-render="true" id="intelStarFilterInfraMin" type="text" inputmode="numeric" pattern="[0-9]*" value="' + escapeHtml(filters.infraMin || '') + '"></label>' +
+    '<label class="field-stack"><span class="small-print">Min Resources</span><input class="field-input compact-field-input" data-field="intel-star-filter-resources-min" data-live-render="true" id="intelStarFilterResourcesMin" type="text" inputmode="numeric" pattern="[0-9]*" value="' + escapeHtml(filters.resourcesMin || '') + '"></label>' +
+    '<label class="field-stack"><span class="small-print">Visibility</span><select class="field-input compact-field-input" data-field="intel-star-filter-visibility" data-live-render="true" id="intelStarFilterVisibility">' +
+      '<option value="all"' + ((filters.visibility || 'all') === 'all' ? ' selected' : '') + '>All</option>' +
+      '<option value="visible"' + (filters.visibility === 'visible' ? ' selected' : '') + '>Visible now</option>' +
+      '<option value="hidden"' + (filters.visibility === 'hidden' ? ' selected' : '') + '>Last seen only</option>' +
+    '</select></label>' +
+  '</div>';
+}
+
+function renderIntelCarrierFilterFields(filters) {
+  return '<div class="route-order-grid compact-form-grid">' +
+    '<label class="field-stack"><span class="small-print">Name</span><input class="field-input compact-field-input" data-field="intel-carrier-filter-name" data-live-render="true" id="intelCarrierFilterName" type="text" value="' + escapeHtml(filters.name || '') + '"></label>' +
+    '<label class="field-stack"><span class="small-print">Owner</span><select class="field-input compact-field-input" data-field="intel-carrier-filter-owner" data-live-render="true" id="intelCarrierFilterOwner">' + renderIntelOwnerOptions(filters.owner || 'all', false) + '</select></label>' +
+    '<label class="field-stack"><span class="small-print">Status</span><select class="field-input compact-field-input" data-field="intel-carrier-filter-status" data-live-render="true" id="intelCarrierFilterStatus">' +
+      '<option value="all"' + ((filters.status || 'all') === 'all' ? ' selected' : '') + '>All</option>' +
+      '<option value="docked"' + (filters.status === 'docked' ? ' selected' : '') + '>Docked</option>' +
+      '<option value="transit"' + (filters.status === 'transit' ? ' selected' : '') + '>Transit</option>' +
+    '</select></label>' +
+    '<label class="field-stack"><span class="small-print">Min Ships</span><input class="field-input compact-field-input" data-field="intel-carrier-filter-ships-min" data-live-render="true" id="intelCarrierFilterShipsMin" type="text" inputmode="numeric" pattern="[0-9]*" value="' + escapeHtml(filters.shipsMin || '') + '"></label>' +
+    '<label class="field-stack"><span class="small-print">Visibility</span><select class="field-input compact-field-input" data-field="intel-carrier-filter-visibility" data-live-render="true" id="intelCarrierFilterVisibility">' +
+      '<option value="all"' + ((filters.visibility || 'all') === 'all' ? ' selected' : '') + '>All</option>' +
+      '<option value="visible"' + (filters.visibility === 'visible' ? ' selected' : '') + '>Visible now</option>' +
+      '<option value="hidden"' + (filters.visibility === 'hidden' ? ' selected' : '') + '>Last seen only</option>' +
+    '</select></label>' +
+  '</div>';
+}
+
+function matchesIntelText(value, filterValue) {
+  const query = String(filterValue || '').trim().toLowerCase();
+  if (!query) {
+    return true;
+  }
+  return String(value || '').toLowerCase().includes(query);
+}
+
+function matchesIntelStarFilters(entry, filters) {
+  if (!matchesIntelText(entry.name, filters.name)) {
+    return false;
+  }
+  if ((filters.owner || 'all') !== 'all') {
+    if (filters.owner === 'unclaimed' && entry.ownerId !== null) {
+      return false;
+    }
+    if (filters.owner !== 'unclaimed' && String(entry.ownerId) !== String(filters.owner)) {
+      return false;
+    }
+  }
+  const infraMin = String(filters.infraMin || '').trim();
+  if (infraMin && (entry.economy + entry.industry + entry.science) < sanitizeWholeNumber(infraMin)) {
+    return false;
+  }
+  const resourcesMin = String(filters.resourcesMin || '').trim();
+  if (resourcesMin && entry.naturalResources < sanitizeWholeNumber(resourcesMin)) {
+    return false;
+  }
+  if ((filters.visibility || 'all') === 'visible' && !entry.visible) {
+    return false;
+  }
+  if ((filters.visibility || 'all') === 'hidden' && entry.visible) {
+    return false;
+  }
+  return true;
+}
+
+function matchesIntelCarrierFilters(entry, filters) {
+  if (!matchesIntelText(entry.name, filters.name)) {
+    return false;
+  }
+  if ((filters.owner || 'all') !== 'all' && String(entry.ownerId) !== String(filters.owner)) {
+    return false;
+  }
+  if ((filters.status || 'all') === 'docked' && entry.transit) {
+    return false;
+  }
+  if ((filters.status || 'all') === 'transit' && !entry.transit) {
+    return false;
+  }
+  const shipsMin = String(filters.shipsMin || '').trim();
+  if (shipsMin && entry.ships < sanitizeWholeNumber(shipsMin)) {
+    return false;
+  }
+  if ((filters.visibility || 'all') === 'visible' && !entry.visible) {
+    return false;
+  }
+  if ((filters.visibility || 'all') === 'hidden' && entry.visible) {
+    return false;
+  }
+  return true;
+}
+
+function renderIntelLedgerRow(player) {
+  const profile = buildEmpireIntelProfile(player);
+  if (profile.exact) {
+    return '<div class="table-like compact-table-like">' +
+      '<div class="table-cell"><strong>' + escapeHtml(player.name) + '</strong><div class="small-print">Command view</div></div>' +
+      '<div class="table-cell">Stars<br><strong>' + profile.stats.stars + '</strong></div>' +
+      '<div class="table-cell">Ships<br><strong>' + profile.stats.ships + '</strong></div>' +
+      '<div class="table-cell">Carriers<br><strong>' + profile.stats.carriers + '</strong></div>' +
+      '<div class="table-cell">Intel<br><strong>Exact</strong></div>' +
+      '<div class="table-cell">Research<br><strong>' + escapeHtml(player.researchFocus ? titleCase(player.researchFocus) : 'Hidden') + '</strong></div>' +
+    '</div>';
+  }
+  if (!profile.known) {
+    return '<div class="table-like compact-table-like">' +
+      '<div class="table-cell"><strong>' + escapeHtml(player.name) + '</strong><div class="small-print">No confirmed intel yet.</div></div>' +
+      '<div class="table-cell">Stars<br><strong>?</strong></div>' +
+      '<div class="table-cell">Ships<br><strong>?</strong></div>' +
+      '<div class="table-cell">Carriers<br><strong>?</strong></div>' +
+      '<div class="table-cell">Intel<br><strong>Unknown</strong></div>' +
+      '<div class="table-cell">Research<br><strong>Unclear</strong></div>' +
+    '</div>';
+  }
+  return '<div class="table-like compact-table-like">' +
+    '<div class="table-cell"><strong>' + escapeHtml(player.name) + '</strong><div class="small-print">' + escapeHtml(describeIntelRecency(profile.contact.lastSeenHour, false)) + '</div></div>' +
+    '<div class="table-cell">Stars<br><strong>' + profile.knownStars.length + '</strong></div>' +
+    '<div class="table-cell">Ships<br><strong>' + profile.knownShips + '</strong></div>' +
+    '<div class="table-cell">Carriers<br><strong>' + profile.knownCarriers.length + '</strong></div>' +
+    '<div class="table-cell">Intel<br><strong>' + escapeHtml(profile.contact.focused ? 'Focused' : 'Observed') + '</strong></div>' +
+    '<div class="table-cell">Research<br><strong>' + escapeHtml(profile.contact.researchFocusEstimate ? titleCase(profile.contact.researchFocusEstimate.techId) : 'Unclear') + '</strong></div>' +
+  '</div>';
 }
 
 function describeIntelRecency(lastSeenHour, visible) {
@@ -906,21 +1287,19 @@ function renderIntelContactRow(entry) {
   return '<div class="table-like compact-table-like">' +
     '<div class="table-cell"><strong>' + escapeHtml(player ? player.name : entry.name) + '</strong><div class="small-print">' + escapeHtml(titleCase(entry.source || 'scan') + ' - ' + describeIntelRecency(entry.lastSeenHour, false)) + '</div></div>' +
     '<div class="table-cell">Relation<br><strong>' + escapeHtml(relation ? relation.name : 'Unknown') + '</strong></div>' +
-    '<div class="table-cell">Power<br><strong>' + escapeHtml(String(entry.playerId !== null ? computePower(app.state, entry.playerId) : '?')) + '</strong></div>' +
-    '<div class="table-cell">Intel<br><strong>' + escapeHtml(entry.focused ? 'Focused' : 'Background') + '</strong></div>' +
+    '<div class="table-cell">Known Stars<br><strong>' + knownIntelStarsForPlayer(entry.playerId).length + '</strong></div>' +
+    '<div class="table-cell">Known Ships<br><strong>' + (knownIntelStarsForPlayer(entry.playerId).reduce((total, star) => total + star.ships, 0) + knownIntelCarriersForPlayer(entry.playerId).reduce((total, carrier) => total + carrier.ships, 0)) + '</strong></div>' +
     '<div class="table-cell">Focus<br>' + renderIntelFocusButton(entry) + '</div>' +
   '</div>';
 }
 
 function renderIntelEstimateRow(entry) {
   const player = entry.playerId !== null ? getPlayer(app.state, entry.playerId) : null;
-  const estimates = entry.techEstimates || {};
-  const techPills = TECHS.map((tech) => formatTechEstimatePill(tech, estimates[tech.id])).filter(Boolean).join('');
   const headline = entry.focused ? 'Focused signal' : 'Background read';
   const confidence = entry.focused ? 'Probable' : 'Rumor';
   return '<div class="selection-card nested-card">' +
     '<div class="diplomacy-header-row"><div><strong>' + escapeHtml(player ? player.name : entry.name) + '</strong><div class="selection-meta">' + escapeHtml(headline + ' - ' + confidence + ' - ' + describeIntelRecency(entry.lastSeenHour, false)) + '</div></div><div class="diplomacy-actions compact-diplomacy-actions">' + renderIntelFocusButton(entry) + '</div></div>' +
-    '<div class="tech-pill-row">' + (techPills || '<span class="selection-meta">No enabled tech estimates for this room.</span>') + '</div>' +
+    '<div class="tech-pill-row">' + renderEstimatedTechPills(entry) + '</div>' +
     '<div class="selection-meta">' + escapeHtml(describeResearchFocusEstimate(entry.researchFocusEstimate)) + '</div>' +
   '</div>';
 }
@@ -1021,4 +1400,3 @@ function actionButton(action, label, data, enabled) {
   }).join(' ');
   return '<button class="action-btn' + (enabled ? ' primary' : '') + '" data-action="' + action + '" ' + attrs + (enabled ? '' : ' disabled') + '>' + escapeHtml(label) + '</button>';
 }
-

@@ -29,6 +29,23 @@ export const app = {
     routeOrderDrafts: {},
     empireBatchUpgradeBudget: "100",
     diplomacySubtab: "relations",
+    intelSubtab: "ledger",
+    intelFilters: {
+      stars: {
+        name: "",
+        owner: "all",
+        infraMin: "",
+        resourcesMin: "",
+        visibility: "all"
+      },
+      carriers: {
+        name: "",
+        owner: "all",
+        status: "all",
+        shipsMin: "",
+        visibility: "all"
+      }
+    },
     diplomacySelectedThreadId: null,
     diplomacyGiftDrafts: {},
     diplomacyTechDrafts: {},

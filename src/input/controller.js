@@ -104,6 +104,66 @@ function handleFieldInput(event) {
     return;
   }
 
+  if (field === 'intel-star-filter-name') {
+    app.ui.intelFilters.stars.name = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
+  if (field === 'intel-star-filter-owner') {
+    app.ui.intelFilters.stars.owner = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
+  if (field === 'intel-star-filter-infra-min') {
+    app.ui.intelFilters.stars.infraMin = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
+  if (field === 'intel-star-filter-resources-min') {
+    app.ui.intelFilters.stars.resourcesMin = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
+  if (field === 'intel-star-filter-visibility') {
+    app.ui.intelFilters.stars.visibility = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
+  if (field === 'intel-carrier-filter-name') {
+    app.ui.intelFilters.carriers.name = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
+  if (field === 'intel-carrier-filter-owner') {
+    app.ui.intelFilters.carriers.owner = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
+  if (field === 'intel-carrier-filter-status') {
+    app.ui.intelFilters.carriers.status = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
+  if (field === 'intel-carrier-filter-ships-min') {
+    app.ui.intelFilters.carriers.shipsMin = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
+  if (field === 'intel-carrier-filter-visibility') {
+    app.ui.intelFilters.carriers.visibility = event.target.value;
+    app.ui.dirty = true;
+    return;
+  }
+
   if (field === 'live-speed') {
     if (event.type !== 'change') {
       return;
@@ -307,6 +367,14 @@ async function handleActionClick(event) {
     await sendMultiplayerCommand('clear_research_queue', { tech: button.dataset.tech });
   } else if (action === 'set-diplomacy-subtab') {
     app.ui.diplomacySubtab = button.dataset.tab || 'relations';
+  } else if (action === 'set-intel-subtab') {
+    app.ui.intelSubtab = button.dataset.tab || 'ledger';
+  } else if (action === 'clear-intel-filters') {
+    if (button.dataset.section === 'carriers') {
+      app.ui.intelFilters.carriers = { name: '', owner: 'all', status: 'all', shipsMin: '', visibility: 'all' };
+    } else {
+      app.ui.intelFilters.stars = { name: '', owner: 'all', infraMin: '', resourcesMin: '', visibility: 'all' };
+    }
   } else if (action === 'set-intel-focus') {
     if (!requireMultiplayerSession()) {
       return;
