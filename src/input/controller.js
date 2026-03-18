@@ -385,6 +385,11 @@ async function handleActionClick(event) {
       return;
     }
     await sendMultiplayerCommand('clear_intel_focus');
+  } else if (action === 'run-intel-recon') {
+    if (!requireMultiplayerSession()) {
+      return;
+    }
+    await sendMultiplayerCommand('run_intel_recon', { starId: Number(button.dataset.id) });
   } else if (action === 'set-relation') {
     if (!requireMultiplayerSession()) {
       return;

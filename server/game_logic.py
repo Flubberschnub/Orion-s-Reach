@@ -24,8 +24,14 @@ from .config import (
     DEVELOPMENT_COST_MULTIPLIERS,
     DISTANCE_SETTING_MULTIPLIERS,
     EMPIRES,
+    INTEL_FOCUS_CHANGE_COOLDOWN_HOURS,
+    INTEL_RECON_COOLDOWN_HOURS,
+    INTEL_RECON_COST,
+    INTEL_RECON_RADIUS,
     MAX_BULLETINS,
     MAX_BULLETIN_POST_LENGTH,
+    MAX_INTEL_REPORTS,
+    MAX_LAUNCH_ALERTS,
     MAX_MAIL_BODY_LENGTH,
     MAX_MAIL_SUBJECT_LENGTH,
     MAX_MAIL_THREADS,
@@ -483,7 +489,7 @@ def trust_between(state, first_id, second_id):
 
 
 def normalize_player_intel_memory(memory):
-    normalized = {'stars': {}, 'carriers': {}, 'players': {}}
+    normalized = {'stars': {}, 'carriers': {}, 'players': {}, 'reports': [], 'launchAlerts': []}
     if not isinstance(memory, dict):
         return normalized
     for key in ('stars', 'carriers', 'players'):
@@ -497,6 +503,15 @@ def normalize_player_intel_memory(memory):
                 continue
             bucket[str(normalized_id)] = value
         normalized[key] = bucket
+    for key, limit in (('reports', MAX_INTEL_REPORTS), ('launchAlerts', MAX_LAUNCH_ALERTS)):
+        source = memory.get(key) or []
+        if not isinstance(source, list):
+            continue
+        bucket = []
+        for value in source:
+            if isinstance(value, dict):
+                bucket.append(value)
+        normalized[key] = bucket[:limit]
     return normalized
 
 
@@ -551,7 +566,10 @@ def normalize_runtime_state(state):
         player['trust'] = normalized_trust
         player['hostilityUntil'] = normalized_hostility
         player['intelFocusTargetId'] = sanitize_intel_focus_target(player.get('intelFocusTargetId'), player_id, total_players)
+        player['intelFocusReadyHour'] = sanitize_whole_number(player.get('intelFocusReadyHour'))
+        player['intelReconReadyHour'] = sanitize_whole_number(player.get('intelReconReadyHour'))
         player['intelMemory'] = normalize_player_intel_memory(player.get('intelMemory'))
+    state['nextIntelEventId'] = max(1, sanitize_whole_number(state.get('nextIntelEventId')) or 1)
     return state
 
 
@@ -699,6 +717,185 @@ def remember_player_contact(state, memory, seen_player_id, source='scan'):
         'lastSeenHour': state['clockHours'],
         'source': source,
     }
+
+
+def next_intel_event_id(state):
+    next_id = max(1, sanitize_whole_number(state.get('nextIntelEventId')) or 1)
+    state['nextIntelEventId'] = next_id + 1
+    return next_id
+
+
+def classify_launch_size(ships):
+    if ships >= 50:
+        return 'Heavy launch'
+    if ships >= 20:
+        return 'Medium launch'
+    return 'Light launch'
+
+
+def estimate_launch_direction_for_viewer(state, viewer_id, from_star, to_star):
+    if not from_star or not to_star:
+        return 'Direction unclear'
+    if to_star.get('ownerId') == viewer_id:
+        return 'Heading toward your territory'
+    viewer_stars = owned_stars_for(state, viewer_id)
+    if not viewer_stars:
+        return 'Direction unclear'
+    nearest_from = min(distance_between_stars(from_star, star) for star in viewer_stars)
+    nearest_to = min(distance_between_stars(to_star, star) for star in viewer_stars)
+    if nearest_to + 24 < nearest_from:
+        return 'Heading toward your border'
+    if nearest_from + 24 < nearest_to:
+        return 'Heading inward'
+    return 'Direction unclear'
+
+
+def visible_star_ids_for_player(state, player_id, visibility_data=None):
+    if not is_dark_galaxy_active(state):
+        return {star['id'] for star in state['stars']}
+    data = visibility_data or compute_visibility_data(state, player_id)
+    return {int(star_id) for star_id, is_visible in data['visible'].items() if is_visible}
+
+
+def record_launch_alerts_for_carrier_departure(state, carrier, from_star, to_star):
+    owner_id = carrier.get('ownerId')
+    all_visible_star_ids = {star['id'] for star in state['stars']}
+    dark_active = is_dark_galaxy_active(state)
+    for viewer_id, viewer in enumerate(state.get('players') or []):
+        if viewer_id == owner_id or viewer.get('defeated'):
+            continue
+        focused = intel_focus_target_id_for_player(state, viewer_id) == owner_id
+        visible_star_ids = all_visible_star_ids if not dark_active else visible_star_ids_for_player(state, viewer_id)
+        origin_visible = from_star['id'] in visible_star_ids if from_star else False
+        destination_visible = to_star['id'] in visible_star_ids if to_star else False
+        if not (focused or origin_visible or destination_visible):
+            continue
+        confidence = 'Confirmed' if origin_visible else 'Probable' if (focused or destination_visible) else 'Rumor'
+        memory = intel_memory_for_player(state, viewer_id)
+        remember_player_contact(state, memory, owner_id, 'signal')
+        memory.setdefault('launchAlerts', []).insert(0, {
+            'id': next_intel_event_id(state),
+            'hour': state['clockHours'],
+            'ownerId': owner_id,
+            'sourceLabel': from_star['name'] if origin_visible and from_star else 'Unknown origin',
+            'sizeLabel': classify_launch_size(carrier.get('ships', 0)),
+            'directionLabel': estimate_launch_direction_for_viewer(state, viewer_id, from_star, to_star),
+            'confidence': confidence,
+        })
+        del memory['launchAlerts'][MAX_LAUNCH_ALERTS:]
+
+
+def build_recon_report(state, actor_id, target_star):
+    actor = get_player(state, actor_id)
+    actor_weapons = sanitize_whole_number((actor.get('tech') or {}).get('weapons', 0))
+    nearby_stars = [star for star in state['stars'] if distance_between_stars(star, target_star) <= INTEL_RECON_RADIUS]
+    nearby_carriers = [carrier for carrier in state['carriers'] if distance_to_point(carrier_world_position(state, carrier), target_star) <= INTEL_RECON_RADIUS]
+    threat_by_owner = {}
+    industry_by_owner = {}
+    traffic_labels = []
+
+    for star in nearby_stars:
+        owner_id = star.get('ownerId')
+        if owner_id is None or owner_id == actor_id or relation_between(state, actor_id, owner_id) == 'alliance':
+            continue
+        threat_by_owner[owner_id] = threat_by_owner.get(owner_id, 0) + sanitize_whole_number(star.get('ships'))
+        industry_by_owner[owner_id] = industry_by_owner.get(owner_id, 0) + sanitize_whole_number(star.get('industry'))
+
+    for carrier in nearby_carriers:
+        owner_id = carrier.get('ownerId')
+        if owner_id is None or owner_id == actor_id or relation_between(state, actor_id, owner_id) == 'alliance':
+            continue
+        threat_by_owner[owner_id] = threat_by_owner.get(owner_id, 0) + sanitize_whole_number(carrier.get('ships'))
+        if carrier.get('transit'):
+            from_star = get_star(state, carrier['transit'].get('fromStarId'))
+            to_star = get_star(state, carrier['transit'].get('toStarId'))
+            traffic_labels.append(estimate_launch_direction_for_viewer(state, actor_id, from_star, to_star))
+
+    total_threat = sum(threat_by_owner.values())
+    total_industry = sum(industry_by_owner.values())
+    if total_threat <= 0:
+        fleet_label = 'No major fleet concentration detected'
+    elif total_threat < 40:
+        fleet_label = 'Low fleet presence detected'
+    elif total_threat < 120:
+        fleet_label = 'Moderate fleet presence detected'
+    else:
+        fleet_label = 'Heavy fleet presence detected'
+
+    if total_industry <= 0:
+        industry_label = 'No major industrial buildup detected'
+    elif total_industry < 12:
+        industry_label = 'Industrial buildup likely'
+    else:
+        industry_label = 'Strong industrial buildup likely'
+
+    if 'Heading toward your territory' in traffic_labels:
+        traffic_label = 'Carrier traffic detected toward your territory'
+    elif 'Heading toward your border' in traffic_labels:
+        traffic_label = 'Carrier traffic detected toward your border'
+    elif 'Heading inward' in traffic_labels:
+        traffic_label = 'Carrier traffic detected heading inward'
+    elif traffic_labels:
+        traffic_label = 'Carrier traffic detected, direction unclear'
+    else:
+        traffic_label = 'No unusual carrier traffic detected'
+
+    max_enemy_weapons = 0
+    for owner_id in threat_by_owner.keys():
+        enemy = get_player(state, owner_id)
+        if not enemy:
+            continue
+        max_enemy_weapons = max(max_enemy_weapons, sanitize_whole_number((enemy.get('tech') or {}).get('weapons', 0)))
+    if max_enemy_weapons >= actor_weapons + 2:
+        weapons_label = 'Weapons tech likely above yours'
+    elif max_enemy_weapons == actor_weapons and threat_by_owner:
+        weapons_label = 'Weapons tech likely near parity'
+    else:
+        weapons_label = 'No clear weapons edge detected'
+
+    dominant_owner_id = None
+    if threat_by_owner:
+        dominant_owner_id = max(threat_by_owner, key=lambda owner_id: threat_by_owner[owner_id])
+
+    return {
+        'id': next_intel_event_id(state),
+        'hour': state['clockHours'],
+        'targetStarId': target_star['id'],
+        'targetStarName': target_star['name'],
+        'dominantOwnerId': dominant_owner_id,
+        'fleetLabel': fleet_label,
+        'industryLabel': industry_label,
+        'trafficLabel': traffic_label,
+        'weaponsLabel': weapons_label,
+        'confidence': 'Probable',
+    }
+
+
+def run_intel_recon(state, actor_id, target_star_id):
+    actor = get_player(state, actor_id)
+    if not actor:
+        raise CommandError('Unknown empire.')
+    target_star = get_star(state, target_star_id)
+    if not target_star:
+        raise CommandError('Unknown recon target.')
+    ready_hour = sanitize_whole_number(actor.get('intelReconReadyHour'))
+    if state['clockHours'] < ready_hour:
+        raise CommandError('Recon sweep recharging for ' + str(ready_hour - state['clockHours']) + 'h.')
+    if actor.get('credits', 0) < INTEL_RECON_COST:
+        raise CommandError('Recon sweep costs ' + str(INTEL_RECON_COST) + ' credits.')
+    visible_star_ids = visible_star_ids_for_player(state, actor_id)
+    if target_star_id not in visible_star_ids:
+        raise CommandError('Recon sweeps require a currently visible star.')
+
+    actor['credits'] -= INTEL_RECON_COST
+    actor['intelReconReadyHour'] = state['clockHours'] + INTEL_RECON_COOLDOWN_HOURS
+    report = build_recon_report(state, actor_id, target_star)
+    memory = intel_memory_for_player(state, actor_id)
+    memory.setdefault('reports', []).insert(0, report)
+    del memory['reports'][MAX_INTEL_REPORTS:]
+    remember_player_contact(state, memory, report.get('dominantOwnerId'), 'recon')
+    push_message(state, actor['name'] + ' ran a recon sweep around ' + target_star['name'] + '.')
+    return report
 
 
 def build_tech_estimates_for_player(state, viewer_id, target_id):
@@ -1043,13 +1240,16 @@ def launch_carrier_if_possible(state, carrier):
     if not can_travel_direct(state, carrier['ownerId'], origin_id, destination_id):
         carrier['launchQueued'] = False
         raise CommandError('Destination is outside propulsion range.')
+    origin_star = get_star(state, origin_id)
+    destination_star = get_star(state, destination_id)
     carrier['route'].pop(0)
     eta = travel_hours(state, carrier['ownerId'], origin_id, destination_id)
-    carrier['transit'] = {'fromStarId': origin_id, 'toStarId': destination_id, 'totalHours': eta, 'hoursRemaining': eta, 'order': get_waypoint_order(waypoint), 'finalTickDistance': distance_between_stars(get_star(state, origin_id), get_star(state, destination_id)) / eta}
+    carrier['transit'] = {'fromStarId': origin_id, 'toStarId': destination_id, 'totalHours': eta, 'hoursRemaining': eta, 'order': get_waypoint_order(waypoint), 'finalTickDistance': distance_between_stars(origin_star, destination_star) / eta}
     carrier['dockedStarId'] = None
     carrier['launchQueued'] = False
     carrier['resumeRouteAfterCombat'] = False
-    push_message(state, carrier['name'] + ' launched for ' + get_star(state, destination_id)['name'] + '.')
+    record_launch_alerts_for_carrier_departure(state, carrier, origin_star, destination_star)
+    push_message(state, carrier['name'] + ' launched for ' + destination_star['name'] + '.')
 
 
 def upgrade_selected_star(state, actor_id, star_id, field):
@@ -1266,14 +1466,28 @@ def set_intel_focus(state, actor_id, target_id):
     target = get_player(state, normalized)
     if not target or target.get('defeated'):
         raise CommandError('That empire cannot be tracked right now.')
+    current_target = sanitize_intel_focus_target(actor.get('intelFocusTargetId'), actor_id, len(state.get('players') or []))
+    if current_target == normalized:
+        return
+    ready_hour = sanitize_whole_number(actor.get('intelFocusReadyHour'))
+    if state['clockHours'] < ready_hour:
+        raise CommandError('Intel focus retasking recharging for ' + str(ready_hour - state['clockHours']) + 'h.')
     actor['intelFocusTargetId'] = normalized
+    actor['intelFocusReadyHour'] = state['clockHours'] + INTEL_FOCUS_CHANGE_COOLDOWN_HOURS
 
 
 def clear_intel_focus(state, actor_id):
     actor = get_player(state, actor_id)
     if not actor:
         raise CommandError('Unknown empire.')
+    current_target = sanitize_intel_focus_target(actor.get('intelFocusTargetId'), actor_id, len(state.get('players') or []))
+    if current_target is None:
+        return
+    ready_hour = sanitize_whole_number(actor.get('intelFocusReadyHour'))
+    if state['clockHours'] < ready_hour:
+        raise CommandError('Intel focus retasking recharging for ' + str(ready_hour - state['clockHours']) + 'h.')
     actor['intelFocusTargetId'] = None
+    actor['intelFocusReadyHour'] = state['clockHours'] + INTEL_FOCUS_CHANGE_COOLDOWN_HOURS
 
 
 def request_alliance(state, actor_id, target_id):
@@ -1965,6 +2179,9 @@ def apply_command(state, actor_id, command, payload=None):
         return
     if command == 'clear_intel_focus':
         clear_intel_focus(state, actor_id)
+        return
+    if command == 'run_intel_recon':
+        run_intel_recon(state, actor_id, int(payload['starId']))
         return
     if command == 'request_alliance':
         request_alliance(state, actor_id, int(payload['targetId']))

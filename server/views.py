@@ -1,5 +1,6 @@
 import copy
 
+from .config import INTEL_FOCUS_CHANGE_COOLDOWN_HOURS, INTEL_RECON_COOLDOWN_HOURS, INTEL_RECON_COST
 from .game_logic import (
     compute_visibility_data,
     discover_terrain_region_ids_for_player,
@@ -42,10 +43,12 @@ def remap_optional_player_id(value, old_to_new):
     return old_to_new.get(int(value))
 
 
-def serialize_viewer_intel(memory, old_to_new, visible_star_ids, visible_carrier_ids, focus_target_id=None):
+def serialize_viewer_intel(memory, old_to_new, visible_star_ids, visible_carrier_ids, focus_target_id=None, viewer_player=None, current_hour=0):
     stars = []
     carriers = []
     players = []
+    reports = []
+    launch_alerts = []
     for entry in (memory.get('stars') or {}).values():
         if not isinstance(entry, dict):
             continue
@@ -76,8 +79,33 @@ def serialize_viewer_intel(memory, old_to_new, visible_star_ids, visible_carrier
         players.append(item)
     players.sort(key=lambda item: (not item.get('focused'), -int(item.get('lastSeenHour', 0)), str(item.get('name') or '')))
 
+    for entry in memory.get('reports') or []:
+        if not isinstance(entry, dict):
+            continue
+        item = copy.deepcopy(entry)
+        item['dominantOwnerId'] = remap_optional_player_id(item.get('dominantOwnerId'), old_to_new)
+        reports.append(item)
+    reports.sort(key=lambda item: (-int(item.get('hour', 0)), -int(item.get('id', 0))))
+
+    for entry in memory.get('launchAlerts') or []:
+        if not isinstance(entry, dict):
+            continue
+        item = copy.deepcopy(entry)
+        item['ownerId'] = remap_optional_player_id(item.get('ownerId'), old_to_new)
+        launch_alerts.append(item)
+    launch_alerts.sort(key=lambda item: (-int(item.get('hour', 0)), -int(item.get('id', 0))))
+
+    ready_hour = int((viewer_player or {}).get('intelReconReadyHour', 0) or 0)
+    focus_ready_hour = int((viewer_player or {}).get('intelFocusReadyHour', 0) or 0)
     return {
         'focusTargetId': remap_optional_player_id(focus_target_id, old_to_new),
+        'focusCooldownHours': INTEL_FOCUS_CHANGE_COOLDOWN_HOURS,
+        'focusReadyInHours': max(0, focus_ready_hour - int(current_hour or 0)),
+        'reconCost': INTEL_RECON_COST,
+        'reconCooldownHours': INTEL_RECON_COOLDOWN_HOURS,
+        'reconReadyInHours': max(0, ready_hour - int(current_hour or 0)),
+        'reports': reports,
+        'launchAlerts': launch_alerts,
         'stars': stars,
         'carriers': carriers,
         'players': players,
@@ -145,6 +173,8 @@ def serialize_state_for_player(state, viewer_player_id):
         visible_star_ids,
         visible_carrier_ids,
         intel_state.get('focusTargetId'),
+        state['players'][viewer_player_id],
+        state.get('clockHours', 0),
     )
     snapshot['selection'] = None
     snapshot['visibility'] = {}

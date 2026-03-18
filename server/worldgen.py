@@ -19,6 +19,7 @@ from .content import BULLETIN_TEXT, INITIAL_COMMAND_MESSAGE
 from .settings import (
     default_research_focus_for_settings,
     estimate_star_count,
+    galaxy_profile_for_settings,
     galaxy_scale_for_players,
     generate_natural_resources,
     is_tech_enabled_in_settings,
@@ -134,10 +135,14 @@ def create_player_record(index, settings):
         'scanSharing': {},
         'terrainDiscoveries': [],
         'intelFocusTargetId': None,
+        'intelFocusReadyHour': 0,
+        'intelReconReadyHour': 0,
         'intelMemory': {
             'stars': {},
             'carriers': {},
             'players': {},
+            'reports': [],
+            'launchAlerts': [],
         },
         'stats': None,
         'homeStarId': None,
@@ -420,10 +425,10 @@ def terrain_region_label(region_type):
     }.get(region_type, region_type.replace('_', ' ').title())
 
 
-def build_terrain_region(rng, stars, scale, region_type, region_id):
+def build_terrain_region(rng, stars, scale, region_type, region_id, target_ratio=None):
     if not stars:
         return None
-    target_ratio = {
+    target_ratio = target_ratio if target_ratio is not None else {
         'nebula': 0.22,
         'warp_current': 0.18,
         'sparse_void': 0.16,
@@ -498,16 +503,18 @@ def generate_terrain_regions(rng, stars, player_count, settings=None, archetype=
     if not stars:
         return []
     settings = sanitize_game_settings(settings, player_count)
+    profile = galaxy_profile_for_settings(settings)
     scale = galaxy_scale_for_players(player_count, len(stars))
-    preferred_types = {
+    preferred_types = profile.get('terrainOrder') or {
         'ring': ['warp_current', 'nebula', 'sparse_void'],
         'twin_core': ['nebula', 'warp_current', 'sparse_void'],
         'archipelago': ['sparse_void', 'nebula', 'warp_current'],
     }.get(archetype, list(TERRAIN_REGION_TYPES))
-    region_count = 2 if player_count <= 4 else 3
+    region_count = int(profile.get('terrainCount') or (2 if player_count <= 4 else 3))
+    terrain_ratios = profile.get('terrainRatios') or {}
     regions = []
     for region_id, region_type in enumerate(preferred_types[:region_count]):
-        region = build_terrain_region(rng, stars, scale, region_type, region_id)
+        region = build_terrain_region(rng, stars, scale, region_type, region_id, terrain_ratios.get(region_type))
         if region:
             regions.append(region)
 
@@ -679,6 +686,7 @@ def create_new_game(seed=None, player_count=DEFAULT_PLAYER_COUNT, start_paused=F
         'nextMailMessageId': 1,
         'nextBulletinId': 1,
         'nextAllianceRequestId': 1,
+        'nextIntelEventId': 1,
         'players': [],
         'stars': [],
         'carriers': [],
@@ -691,6 +699,7 @@ def create_new_game(seed=None, player_count=DEFAULT_PLAYER_COUNT, start_paused=F
             'settings': settings,
             'gameName': settings['gameName'],
             'description': settings['description'],
+            'galaxyProfileResolved': settings.get('galaxyProfile', 'custom'),
             'mapArchetypeResolved': settings.get('mapArchetype', 'random'),
         },
     }

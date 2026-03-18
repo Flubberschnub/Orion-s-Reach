@@ -2,8 +2,10 @@ import { app } from '../core/app-context.js';
 import {
   CREATE_GAME_GENERAL_FIELDS,
   CREATE_GAME_SECTIONS,
+  GALAXY_PROFILE_LOCKED_FIELDS,
   estimateStarsForSettings,
   formatTicksPerHour,
+  getGalaxyProfilePreset,
   normalizeGameSettings
 } from '../core/game-settings.js';
 import {
@@ -108,6 +110,7 @@ function cacheDynamicDom() {
   app.dom.hostPlayerCountValue = document.getElementById('hostPlayerCountValue');
   app.dom.hostStarCount = document.getElementById('hostStarCount');
   app.dom.hostSpeedValue = document.getElementById('hostSpeedValue');
+  app.dom.hostProfileValue = document.getElementById('hostProfileValue');
   app.dom.hostAllianceDelayField = document.getElementById(fieldId('allianceBreakDelayHours'));
   app.dom.techExperimentationStart = document.getElementById(fieldId('startingTech.experimentation'));
   app.dom.techExperimentationCost = document.getElementById(fieldId('researchCosts.experimentation'));
@@ -128,6 +131,7 @@ function renderHostRoomForm() {
     '    <div class="start-metric"><span class="small-print">Players</span><strong id="hostPlayerCountValue">6 Players</strong></div>',
     '    <div class="start-metric"><span class="small-print">Stars</span><strong id="hostStarCount">54 Stars</strong></div>',
     '    <div class="start-metric"><span class="small-print">Ticks / Hr</span><strong id="hostSpeedValue">1 / hr</strong></div>',
+    '    <div class="start-metric"><span class="small-print">Profile</span><strong id="hostProfileValue">Custom</strong></div>',
     '  </div>',
     '</div>',
     '<div class="start-settings-scroll">',
@@ -268,6 +272,25 @@ function updatePlayerPreview() {
 
 function syncSettingDependencies() {
   const settings = currentHostSettings();
+  const profile = getGalaxyProfilePreset(settings.galaxyProfile);
+  if (app.dom.hostProfileValue) {
+    app.dom.hostProfileValue.textContent = profile.label;
+  }
+  const profileLocked = settings.galaxyProfile !== 'custom';
+  GALAXY_PROFILE_LOCKED_FIELDS.forEach((path) => {
+    const field = document.getElementById(fieldId(path));
+    if (!field) {
+      return;
+    }
+    if (profileLocked) {
+      field.value = String(readFieldValue(settings, path));
+      field.disabled = true;
+      field.title = 'Controlled by the ' + profile.label + ' galaxy profile.';
+    } else {
+      field.disabled = false;
+      field.removeAttribute('title');
+    }
+  });
   if (app.dom.hostAllianceDelayField) {
     app.dom.hostAllianceDelayField.disabled = !settings.formalAlliances;
   }
@@ -301,6 +324,9 @@ function setBusy(isBusy) {
   app.dom.joinRoomForm.querySelectorAll('button, input').forEach((element) => {
     element.disabled = isBusy;
   });
+  if (!isBusy) {
+    syncSettingDependencies();
+  }
 }
 
 function setNotice(message, tone) {

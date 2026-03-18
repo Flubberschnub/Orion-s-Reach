@@ -24,6 +24,83 @@ from .config import (
 )
 
 
+GALAXY_PROFILES = {
+    'custom': {
+        'label': 'Custom',
+        'summary': 'Manual control over the galaxy layout and visibility settings.',
+        'overrides': {},
+    },
+    'bright_empire': {
+        'label': 'Bright Empire',
+        'summary': 'Open information, clear approaches, and fewer murky hiding places.',
+        'overrides': {
+            'mapArchetype': 'ring',
+            'startingDistance': 'medium',
+            'resourceRichness': 'standard',
+            'wormholes': 'standard',
+            'darkGalaxy': 'disabled',
+        },
+        'terrainOrder': ['sparse_void', 'warp_current'],
+        'terrainCount': 2,
+        'terrainRatios': {'sparse_void': 0.18, 'warp_current': 0.16},
+    },
+    'hunters_void': {
+        'label': "Hunter's Void",
+        'summary': 'Dark clustered space with murky sectors and dangerous approach corridors.',
+        'overrides': {
+            'mapArchetype': 'archipelago',
+            'startingDistance': 'wide',
+            'resourceRichness': 'standard',
+            'wormholes': 'standard',
+            'darkGalaxy': 'dark_galaxy',
+        },
+        'terrainOrder': ['nebula', 'warp_current', 'sparse_void'],
+        'terrainCount': 3,
+        'terrainRatios': {'nebula': 0.28, 'warp_current': 0.18, 'sparse_void': 0.14},
+    },
+    'iron_corridor': {
+        'label': 'Iron Corridor',
+        'summary': 'Twin power blocs, fast corridors, and front lines that stay legible.',
+        'overrides': {
+            'mapArchetype': 'twin_core',
+            'startingDistance': 'medium',
+            'resourceRichness': 'standard',
+            'wormholes': 'standard',
+            'darkGalaxy': 'dark_start',
+        },
+        'terrainOrder': ['warp_current', 'nebula', 'sparse_void'],
+        'terrainCount': 3,
+        'terrainRatios': {'warp_current': 0.24, 'nebula': 0.18, 'sparse_void': 0.12},
+    },
+    'shattered_halo': {
+        'label': 'Shattered Halo',
+        'summary': 'Fragmented outer clusters with delayed contact and sparse outer reaches.',
+        'overrides': {
+            'mapArchetype': 'archipelago',
+            'startingDistance': 'wide',
+            'resourceRichness': 'sparse',
+            'wormholes': 'none',
+            'darkGalaxy': 'dark_start',
+        },
+        'terrainOrder': ['sparse_void', 'nebula', 'warp_current'],
+        'terrainCount': 3,
+        'terrainRatios': {'sparse_void': 0.24, 'nebula': 0.2, 'warp_current': 0.12},
+    },
+}
+
+
+def galaxy_profile_for_settings(settings):
+    profile_id = sanitize_choice((settings or {}).get('galaxyProfile'), GALAXY_PROFILES.keys(), 'custom')
+    return GALAXY_PROFILES.get(profile_id, GALAXY_PROFILES['custom'])
+
+
+def apply_galaxy_profile_overrides(settings):
+    profile = galaxy_profile_for_settings(settings)
+    for key, value in (profile.get('overrides') or {}).items():
+        settings[key] = value
+    return settings
+
+
 def generate_natural_resources(rng, settings=None):
     richness = sanitize_choice((settings or {}).get('resourceRichness'), RESOURCE_RICHNESS_OFFSETS.keys(), 'standard')
     base = 5 + int(math.floor(rng() * 21))
@@ -48,6 +125,7 @@ def default_game_settings(player_count=DEFAULT_PLAYER_COUNT):
         'autoStart': 'manual',
         'startingSpeed': 1,
         'starsPerPlayer': STARS_PER_PLAYER,
+        'galaxyProfile': 'custom',
         'mapArchetype': 'random',
         'startingDistance': 'medium',
         'resourceRichness': 'standard',
@@ -105,6 +183,7 @@ def sanitize_game_settings(payload=None, player_count=None):
     settings['autoStart'] = sanitize_choice(raw.get('autoStart'), {'manual', 'full'}, settings['autoStart'])
     settings['startingSpeed'] = sanitize_ticks_per_hour(raw.get('startingSpeed'), settings['startingSpeed'])
     settings['starsPerPlayer'] = int(clamp(sanitize_whole_number(raw.get('starsPerPlayer')) or settings['starsPerPlayer'], 6, 24))
+    settings['galaxyProfile'] = sanitize_choice(raw.get('galaxyProfile'), GALAXY_PROFILES.keys(), settings['galaxyProfile'])
     settings['mapArchetype'] = sanitize_choice(raw.get('mapArchetype'), {'random', 'ring', 'twin_core', 'archipelago'}, settings['mapArchetype'])
     settings['startingDistance'] = sanitize_choice(raw.get('startingDistance'), DISTANCE_SETTING_MULTIPLIERS.keys(), settings['startingDistance'])
     settings['resourceRichness'] = sanitize_choice(raw.get('resourceRichness'), RESOURCE_RICHNESS_OFFSETS.keys(), settings['resourceRichness'])
@@ -138,6 +217,7 @@ def sanitize_game_settings(payload=None, player_count=None):
         if not is_tech_enabled_in_settings(settings, tech_id):
             settings['startingTech'][tech_id] = 0
 
+    apply_galaxy_profile_overrides(settings)
     return settings
 
 

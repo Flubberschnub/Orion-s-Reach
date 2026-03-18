@@ -54,6 +54,13 @@ export function createNewGame(seed) {
     terrainRegions: [],
     intel: {
       focusTargetId: null,
+      focusCooldownHours: 0,
+      focusReadyInHours: 0,
+      reconCost: 0,
+      reconCooldownHours: 0,
+      reconReadyInHours: 0,
+      reports: [],
+      launchAlerts: [],
       stars: [],
       carriers: [],
       players: []
@@ -180,6 +187,36 @@ function normalizeIntelSnapshot(intel) {
   const source = intel && typeof intel === "object" ? intel : {};
   return {
     focusTargetId: sanitizeOptionalWholeNumber(source.focusTargetId),
+    focusCooldownHours: sanitizeWholeNumber(source.focusCooldownHours),
+    focusReadyInHours: sanitizeWholeNumber(source.focusReadyInHours),
+    reconCost: sanitizeWholeNumber(source.reconCost),
+    reconCooldownHours: sanitizeWholeNumber(source.reconCooldownHours),
+    reconReadyInHours: sanitizeWholeNumber(source.reconReadyInHours),
+    reports: (Array.isArray(source.reports) ? source.reports : [])
+      .filter((entry) => entry)
+      .map((entry) => ({
+        id: sanitizeWholeNumber(entry.id),
+        hour: sanitizeWholeNumber(entry.hour),
+        targetStarId: sanitizeWholeNumber(entry.targetStarId),
+        targetStarName: String(entry.targetStarName || "").trim().slice(0, 48) || "Unknown star",
+        dominantOwnerId: sanitizeOptionalWholeNumber(entry.dominantOwnerId),
+        fleetLabel: String(entry.fleetLabel || "").trim().slice(0, 96) || "No major fleet concentration detected",
+        industryLabel: String(entry.industryLabel || "").trim().slice(0, 96) || "No major industrial buildup detected",
+        trafficLabel: String(entry.trafficLabel || "").trim().slice(0, 96) || "No unusual carrier traffic detected",
+        weaponsLabel: String(entry.weaponsLabel || "").trim().slice(0, 96) || "No clear weapons edge detected",
+        confidence: String(entry.confidence || "Rumor").trim().slice(0, 24) || "Rumor"
+      })),
+    launchAlerts: (Array.isArray(source.launchAlerts) ? source.launchAlerts : [])
+      .filter((entry) => entry)
+      .map((entry) => ({
+        id: sanitizeWholeNumber(entry.id),
+        hour: sanitizeWholeNumber(entry.hour),
+        ownerId: sanitizeOptionalWholeNumber(entry.ownerId),
+        sourceLabel: String(entry.sourceLabel || "").trim().slice(0, 48) || "Unknown origin",
+        sizeLabel: String(entry.sizeLabel || "").trim().slice(0, 48) || "Launch detected",
+        directionLabel: String(entry.directionLabel || "").trim().slice(0, 64) || "Direction unclear",
+        confidence: String(entry.confidence || "Rumor").trim().slice(0, 24) || "Rumor"
+      })),
     stars: (Array.isArray(source.stars) ? source.stars : [])
       .filter((entry) => entry)
       .map((entry) => ({
@@ -469,6 +506,7 @@ export function normalizeGameState(state) {
     player.scanSharing = normalizeScanSharingMap(player.scanSharing);
     player.terrainDiscoveries = Array.isArray(player.terrainDiscoveries) ? player.terrainDiscoveries.map((regionId) => sanitizeWholeNumber(regionId)) : [];
     player.intelFocusTargetId = sanitizeOptionalWholeNumber(player.intelFocusTargetId);
+    player.intelFocusReadyHour = sanitizeWholeNumber(player.intelFocusReadyHour);
   });
 
   state.mailThreads = state.mailThreads

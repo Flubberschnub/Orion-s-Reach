@@ -5,6 +5,66 @@ const TECH_IDS = TECHS.map((tech) => tech.id);
 export const MIN_TICKS_PER_HOUR = 1;
 export const MAX_TICKS_PER_HOUR = 3600;
 
+export const GALAXY_PROFILE_PRESETS = {
+  custom: {
+    value: 'custom',
+    label: 'Custom',
+    summary: 'Manual control over the galaxy layout and visibility settings.',
+    overrides: {}
+  },
+  bright_empire: {
+    value: 'bright_empire',
+    label: 'Bright Empire',
+    summary: 'Open information, clear approaches, and fewer murky hiding places.',
+    overrides: {
+      mapArchetype: 'ring',
+      startingDistance: 'medium',
+      resourceRichness: 'standard',
+      wormholes: 'standard',
+      darkGalaxy: 'disabled'
+    }
+  },
+  hunters_void: {
+    value: 'hunters_void',
+    label: "Hunter's Void",
+    summary: 'Dark clustered space with murky sectors and dangerous approach corridors.',
+    overrides: {
+      mapArchetype: 'archipelago',
+      startingDistance: 'wide',
+      resourceRichness: 'standard',
+      wormholes: 'standard',
+      darkGalaxy: 'dark_galaxy'
+    }
+  },
+  iron_corridor: {
+    value: 'iron_corridor',
+    label: 'Iron Corridor',
+    summary: 'Twin power blocs, fast corridors, and front lines that stay legible.',
+    overrides: {
+      mapArchetype: 'twin_core',
+      startingDistance: 'medium',
+      resourceRichness: 'standard',
+      wormholes: 'standard',
+      darkGalaxy: 'dark_start'
+    }
+  },
+  shattered_halo: {
+    value: 'shattered_halo',
+    label: 'Shattered Halo',
+    summary: 'Fragmented outer clusters with delayed contact and sparse outer reaches.',
+    overrides: {
+      mapArchetype: 'archipelago',
+      startingDistance: 'wide',
+      resourceRichness: 'sparse',
+      wormholes: 'none',
+      darkGalaxy: 'dark_start'
+    }
+  }
+};
+
+export const GALAXY_PROFILE_OPTIONS = Object.values(GALAXY_PROFILE_PRESETS).map((profile) => ({ value: profile.value, label: profile.label }));
+export const GALAXY_PROFILE_LOCKED_FIELDS = ['mapArchetype', 'startingDistance', 'resourceRichness', 'wormholes', 'darkGalaxy'];
+
 export const GAME_SETTINGS_DEFAULTS = {
   gameName: '',
   description: '',
@@ -12,6 +72,7 @@ export const GAME_SETTINGS_DEFAULTS = {
   autoStart: 'manual',
   startingSpeed: 1,
   starsPerPlayer: 9,
+  galaxyProfile: 'custom',
   mapArchetype: 'random',
   startingDistance: 'medium',
   resourceRichness: 'standard',
@@ -137,6 +198,13 @@ export const CREATE_GAME_SECTIONS = [
         type: 'select',
         options: [6, 9, 12, 18, 24].map((value) => choice(value, value + ' Stars')),
         help: 'Controls galaxy scale directly. Total stars are players times this value.'
+      },
+      {
+        path: 'galaxyProfile',
+        label: 'Galaxy Profile',
+        type: 'select',
+        options: GALAXY_PROFILE_OPTIONS,
+        help: 'Named profiles lock the visibility and geography controls below so the galaxy keeps a coherent identity.'
       },
       {
         path: 'mapArchetype',
@@ -415,6 +483,18 @@ function parseInteger(value, fallback) {
   return Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
 }
 
+export function getGalaxyProfilePreset(profileId) {
+  return GALAXY_PROFILE_PRESETS[profileId] || GALAXY_PROFILE_PRESETS.custom;
+}
+
+function applyGalaxyProfileOverrides(settings) {
+  const preset = getGalaxyProfilePreset(settings.galaxyProfile);
+  Object.entries(preset.overrides || {}).forEach(([key, value]) => {
+    settings[key] = value;
+  });
+  return settings;
+}
+
 export function normalizeGameSettings(input = {}) {
   const source = input && typeof input === 'object' ? input : {};
   const settings = deepClone(GAME_SETTINGS_DEFAULTS);
@@ -424,6 +504,7 @@ export function normalizeGameSettings(input = {}) {
   settings.autoStart = ['manual', 'full'].includes(source.autoStart) ? source.autoStart : settings.autoStart;
   settings.startingSpeed = clampTicksPerHour(source.startingSpeed, settings.startingSpeed);
   settings.starsPerPlayer = [6, 9, 12, 18, 24].includes(parseInteger(source.starsPerPlayer, settings.starsPerPlayer)) ? parseInteger(source.starsPerPlayer, settings.starsPerPlayer) : settings.starsPerPlayer;
+  settings.galaxyProfile = Object.prototype.hasOwnProperty.call(GALAXY_PROFILE_PRESETS, source.galaxyProfile) ? source.galaxyProfile : settings.galaxyProfile;
   settings.mapArchetype = ['random', 'ring', 'twin_core', 'archipelago'].includes(source.mapArchetype) ? source.mapArchetype : settings.mapArchetype;
   settings.startingDistance = ['tight', 'medium', 'wide'].includes(source.startingDistance) ? source.startingDistance : settings.startingDistance;
   settings.resourceRichness = ['sparse', 'standard', 'abundant'].includes(source.resourceRichness) ? source.resourceRichness : settings.resourceRichness;
@@ -469,6 +550,8 @@ export function normalizeGameSettings(input = {}) {
   if (!settings.terraformingEnabled) {
     settings.startingTech.terraforming = 0;
   }
+  applyGalaxyProfileOverrides(settings);
+
   if (!settings.formalAlliances) {
     settings.allianceBreakDelayHours = 0;
   }

@@ -42,6 +42,7 @@ ADMIN_EDITABLE_SETTINGS = {
     'tradeScanning',
     'tradeCost',
     'darkGalaxy',
+    'galaxyProfile',
     'mapArchetype',
     'gateBuild',
     'carrierCost',

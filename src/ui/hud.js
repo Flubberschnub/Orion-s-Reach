@@ -1,5 +1,5 @@
 import { app } from "../core/app-context.js";
-import { TICKS_PER_HOUR_OPTIONS, formatTicksPerHour } from "../core/game-settings.js";
+import { TICKS_PER_HOUR_OPTIONS, formatTicksPerHour, getGalaxyProfilePreset } from "../core/game-settings.js";
 import {
   HUMAN_PLAYER_ID,
   PRODUCTION_CYCLE_HOURS,
@@ -139,7 +139,9 @@ function describeNetworkStatus() {
   const status = app.net.connected ? role : "Reconnecting";
   const name = app.net.gameName ? app.net.gameName : "Room " + app.net.roomId;
   const scale = app.net.playerCount ? ' - ' + app.net.playerCount + 'p' : '';
-  return name + scale + " - " + status;
+  const resolvedProfileId = app.state && app.state.config && app.state.config.galaxyProfileResolved ? app.state.config.galaxyProfileResolved : (app.net.settings && app.net.settings.galaxyProfile ? app.net.settings.galaxyProfile : 'custom');
+  const profile = getGalaxyProfilePreset(resolvedProfileId);
+  return name + scale + ' - ' + profile.label + " - " + status;
 }
 
 function updateMultiplayerControls() {
@@ -571,17 +573,22 @@ function renderEmpireTab() {
 function renderOverviewTab() {
   const human = getPlayer(app.state, HUMAN_PLAYER_ID);
   const humanStats = human.stats;
+  const settings = app.state && app.state.config && app.state.config.settings ? app.state.config.settings : {};
+  const profile = getGalaxyProfilePreset((app.state && app.state.config && app.state.config.galaxyProfileResolved) || settings.galaxyProfile || 'custom');
+  const archetype = formatMapArchetypeLabel(app.state && app.state.config ? app.state.config.mapArchetypeResolved : settings.mapArchetype);
   app.dom.tabContent.innerHTML = [
     '<div class="intel-grid compact-intel-grid">' +
       intelCard("Cycle", app.state.productionCountdown + 'h to credits') +
       intelCard("Ships", formatRate(shipsProducedPerTick(human, humanStats)) + ' / tick') +
       intelCard("Range", hyperspaceRange(human)) +
       intelCard("Scan", scanningRange(human)) +
+      intelCard("Profile", profile.label) +
       intelCard("Research", describeResearchPlan(human)) +
     '</div>',
     '<div class="selection-card compact-card">' +
       '<div class="panel-heading compact-inline-heading"><span>Operations</span><div class="panel-tools"><button class="micro-btn" data-action="open-infra">Infrastructure</button></div></div>' +
       '<div class="selection-meta">You control ' + humanStats.stars + ' stars with ' + humanStats.ships + ' ships total. Use the infrastructure popup for empire-wide spending without keeping that panel on screen.</div>' +
+      '<div class="selection-meta">Galaxy profile: ' + escapeHtml(profile.label) + ' - Resolved archetype: ' + escapeHtml(archetype) + '.</div>' +
     '</div>',
     '<div class="selection-card compact-card"><strong class="selection-title">Recent Orders</strong>' +
       app.state.messages.slice(0, 6).map((entry) => {
@@ -589,6 +596,19 @@ function renderOverviewTab() {
       }).join("") +
     '</div>'
   ].join("");
+}
+
+function formatMapArchetypeLabel(type) {
+  if (type === 'ring') {
+    return 'Ring Galaxy';
+  }
+  if (type === 'twin_core') {
+    return 'Twin Core';
+  }
+  if (type === 'archipelago') {
+    return 'Archipelago';
+  }
+  return titleCase(String(type || 'random').replace(/_/g, ' '));
 }
 
 function terrainTypeDisplay(type) {
@@ -892,7 +912,9 @@ function renderIntelTab() {
       '<div class="panel-heading compact-inline-heading"><span>Intelligence Board</span><span class="selection-meta">Last confirmed contacts, focused estimates, and remembered sightings.</span></div>' +
       '<div class="intel-grid compact-intel-grid">' +
         intelCard('Focus', focusTarget ? focusTarget.name.split(' ')[0] : 'None') +
+        intelCard('Retask', describeIntelFocusStatus(intel)) +
         intelCard('Contacts', contacts.length) +
+        intelCard('Recon', describeIntelReconStatus(intel)) +
         intelCard('Stars Logged', intel.stars.length) +
         intelCard('Carriers Logged', intel.carriers.length) +
       '</div>' +
@@ -905,7 +927,7 @@ function renderIntelTab() {
 }
 
 function getIntelState() {
-  return app.state.intel || { focusTargetId: null, stars: [], carriers: [], players: [] };
+  return app.state.intel || { focusTargetId: null, focusCooldownHours: 0, focusReadyInHours: 0, reconCost: 0, reconCooldownHours: 0, reconReadyInHours: 0, reports: [], launchAlerts: [], stars: [], carriers: [], players: [] };
 }
 
 function getIntelContacts() {
@@ -1037,10 +1059,12 @@ function renderIntelLedgerSubtab() {
 }
 
 function renderIntelContactsSubtab() {
+  const intel = getIntelState();
   const contacts = getIntelContacts();
   return '<div class="selection-card compact-card">' +
     '<div class="compact-section-header"><strong>Empire Contacts</strong><span class="pill-tag">' + contacts.length + '</span></div>' +
     '<div class="selection-meta">Choose one rival to monitor closely. Focus improves the reliability of your passive tech readouts.</div>' +
+    '<div class="selection-meta">Focus retasking is ' + escapeHtml(describeIntelFocusStatus(intel).toLowerCase()) + ' and can only happen once per production cycle.</div>' +
     '<div class="compact-list">' + (contacts.length ? contacts.map((entry) => renderIntelContactRow(entry)).join('') : '<div class="selection-meta">No foreign contacts logged yet.</div>') + '</div>' +
   '</div>';
 }
@@ -1061,6 +1085,8 @@ function renderIntelStarsSubtab() {
   return '<div class="selection-card compact-card">' +
     '<div class="panel-heading compact-inline-heading"><span>Observed Stars</span><div class="panel-tools"><button class="micro-btn" data-action="clear-intel-filters" data-section="stars">Clear Filters</button></div></div>' +
     '<div class="selection-meta">Filter remembered stars by last known name, owner, infrastructure, resources, or current visibility.</div>' +
+    '<div class="selection-meta">Recon Sweep costs ' + intel.reconCost + ' credits and is ' + escapeHtml(describeIntelReconStatus(intel).toLowerCase()) + '.</div>' +
+    (intel.reports.length ? '<div class="compact-section-header"><strong>Recent Recon Reports</strong><span class="pill-tag">' + intel.reports.length + '</span></div><div class="compact-list">' + intel.reports.map((entry) => renderIntelReconReportRow(entry)).join('') + '</div>' : '<div class="selection-meta">No recon reports recorded yet. Use Recon Sweep on a visible star to survey its sector.</div>') +
     renderIntelStarFilterFields(filters) +
     '<div class="compact-section-header"><strong>Matches</strong><span class="pill-tag">' + filtered.length + ' / ' + intel.stars.length + '</span></div>' +
     '<div class="compact-list">' + (filtered.length ? filtered.map((entry) => renderIntelStarRow(entry)).join('') : '<div class="selection-meta">No stars match the current filters.</div>') + '</div>' +
@@ -1074,6 +1100,7 @@ function renderIntelCarriersSubtab() {
   return '<div class="selection-card compact-card">' +
     '<div class="panel-heading compact-inline-heading"><span>Carrier Sightings</span><div class="panel-tools"><button class="micro-btn" data-action="clear-intel-filters" data-section="carriers">Clear Filters</button></div></div>' +
     '<div class="selection-meta">Filter remembered carriers by name, owner, status, ship count, or whether they are visible now.</div>' +
+    (intel.launchAlerts.length ? '<div class="compact-section-header"><strong>Launch Alerts</strong><span class="pill-tag">' + intel.launchAlerts.length + '</span></div><div class="compact-list">' + intel.launchAlerts.map((entry) => renderIntelLaunchAlertRow(entry)).join('') + '</div>' : '<div class="selection-meta">No passive launch alerts recorded yet.</div>') +
     renderIntelCarrierFilterFields(filters) +
     '<div class="compact-section-header"><strong>Matches</strong><span class="pill-tag">' + filtered.length + ' / ' + intel.carriers.length + '</span></div>' +
     '<div class="compact-list">' + (filtered.length ? filtered.map((entry) => renderIntelCarrierRow(entry)).join('') : '<div class="selection-meta">No carriers match the current filters.</div>') + '</div>' +
@@ -1257,11 +1284,14 @@ function describeIntelConfidence(confidence) {
   return 'Rumor';
 }
 
-function renderIntelFocusButton(entry) {
+function renderIntelFocusButton(intel, entry) {
+  const readyInHours = intel && intel.focusReadyInHours ? intel.focusReadyInHours : 0;
+  const ready = readyInHours <= 0;
   if (entry.focused) {
-    return '<button class="micro-btn active" data-action="clear-intel-focus">Focused</button>';
+    return '<button class="micro-btn active" data-action="clear-intel-focus"' + (ready ? '' : ' disabled') + '>' + escapeHtml(ready ? 'Clear Focus' : 'Focused') + '</button>';
   }
-  return '<button class="micro-btn" data-action="set-intel-focus" data-id="' + entry.playerId + '">Focus</button>';
+  const label = ready ? 'Set Focus' : ('Cooldown ' + readyInHours + 'h');
+  return '<button class="micro-btn" data-action="set-intel-focus" data-id="' + entry.playerId + '"' + (ready ? '' : ' disabled') + '>' + escapeHtml(label) + '</button>';
 }
 
 function formatTechEstimatePill(tech, estimate) {
@@ -1289,26 +1319,30 @@ function renderIntelContactRow(entry) {
     '<div class="table-cell">Relation<br><strong>' + escapeHtml(relation ? relation.name : 'Unknown') + '</strong></div>' +
     '<div class="table-cell">Known Stars<br><strong>' + knownIntelStarsForPlayer(entry.playerId).length + '</strong></div>' +
     '<div class="table-cell">Known Ships<br><strong>' + (knownIntelStarsForPlayer(entry.playerId).reduce((total, star) => total + star.ships, 0) + knownIntelCarriersForPlayer(entry.playerId).reduce((total, carrier) => total + carrier.ships, 0)) + '</strong></div>' +
-    '<div class="table-cell">Focus<br>' + renderIntelFocusButton(entry) + '</div>' +
+    '<div class="table-cell">Focus<br>' + renderIntelFocusButton(getIntelState(), entry) + '</div>' +
   '</div>';
 }
 
 function renderIntelEstimateRow(entry) {
+  const intel = getIntelState();
   const player = entry.playerId !== null ? getPlayer(app.state, entry.playerId) : null;
   const headline = entry.focused ? 'Focused signal' : 'Background read';
   const confidence = entry.focused ? 'Probable' : 'Rumor';
   return '<div class="selection-card nested-card">' +
-    '<div class="diplomacy-header-row"><div><strong>' + escapeHtml(player ? player.name : entry.name) + '</strong><div class="selection-meta">' + escapeHtml(headline + ' - ' + confidence + ' - ' + describeIntelRecency(entry.lastSeenHour, false)) + '</div></div><div class="diplomacy-actions compact-diplomacy-actions">' + renderIntelFocusButton(entry) + '</div></div>' +
+    '<div class="diplomacy-header-row"><div><strong>' + escapeHtml(player ? player.name : entry.name) + '</strong><div class="selection-meta">' + escapeHtml(headline + ' - ' + confidence + ' - ' + describeIntelRecency(entry.lastSeenHour, false)) + '</div></div><div class="diplomacy-actions compact-diplomacy-actions">' + renderIntelFocusButton(intel, entry) + '</div></div>' +
     '<div class="tech-pill-row">' + renderEstimatedTechPills(entry) + '</div>' +
     '<div class="selection-meta">' + escapeHtml(describeResearchFocusEstimate(entry.researchFocusEstimate)) + '</div>' +
   '</div>';
 }
 
 function renderIntelStarRow(entry) {
+  const intel = getIntelState();
   const owner = entry.ownerId !== null ? getPlayer(app.state, entry.ownerId) : null;
   const invader = entry.invaderOwnerId !== null ? getPlayer(app.state, entry.invaderOwnerId) : null;
   const metaBits = [owner ? owner.name : 'Unclaimed', describeIntelRecency(entry.lastSeenHour, entry.visible)];
   const terrain = describeStarTerrain(entry);
+  const reconReady = (intel.reconReadyInHours || 0) <= 0;
+  const reconLabel = !entry.visible ? 'Need Vision' : reconReady ? 'Recon Sweep' : 'Cooldown ' + intel.reconReadyInHours + 'h';
   if (terrain) {
     metaBits.push(terrain);
   }
@@ -1321,6 +1355,7 @@ function renderIntelStarRow(entry) {
     '<div class="table-cell">Infra<br><strong>E' + entry.economy + ' I' + entry.industry + ' S' + entry.science + '</strong></div>' +
     '<div class="table-cell">Nat<br><strong>' + entry.naturalResources + '</strong></div>' +
     '<div class="table-cell">Gate<br><strong>' + (entry.gate ? 'Yes' : 'No') + '</strong></div>' +
+    '<div class="table-cell">Ops<br><button class="micro-btn" data-action="run-intel-recon" data-id="' + entry.starId + '"' + (entry.visible && reconReady ? '' : ' disabled') + '>' + escapeHtml(reconLabel) + '</button></div>' +
   '</div>';
 }
 
@@ -1332,6 +1367,41 @@ function renderIntelCarrierRow(entry) {
     '<div class="table-cell">Ships<br><strong>' + entry.ships + '</strong></div>' +
     '<div class="table-cell">Status<br><strong>' + (entry.transit ? 'Transit' : 'Docked') + '</strong></div>' +
     '<div class="table-cell">ETA<br><strong>' + (entry.transit ? (entry.transit.hoursRemaining + 'h') : 'Ready') + '</strong></div>' +
+  '</div>';
+}
+
+function describeIntelFocusStatus(intel) {
+  const hours = intel && intel.focusReadyInHours ? intel.focusReadyInHours : 0;
+  return hours > 0 ? ('Retask in ' + hours + 'h') : 'Ready';
+}
+
+function describeIntelReconStatus(intel) {
+  const hours = intel && intel.reconReadyInHours ? intel.reconReadyInHours : 0;
+  return hours > 0 ? (hours + 'h cooldown') : 'Ready';
+}
+
+function renderIntelReconReportRow(entry) {
+  const owner = entry.dominantOwnerId !== null ? getPlayer(app.state, entry.dominantOwnerId) : null;
+  const headerBits = [describeIntelRecency(entry.hour, false), entry.confidence];
+  if (owner) {
+    headerBits.push(owner.name + ' dominant');
+  }
+  return '<div class="selection-card nested-card">' +
+    '<div class="diplomacy-header-row"><div><strong>' + escapeHtml(entry.targetStarName) + '</strong><div class="selection-meta">' + escapeHtml(headerBits.join(' - ')) + '</div></div><div class="pill-tag">Recon</div></div>' +
+    '<div class="selection-meta">' + escapeHtml(entry.fleetLabel) + '</div>' +
+    '<div class="selection-meta">' + escapeHtml(entry.industryLabel) + '</div>' +
+    '<div class="selection-meta">' + escapeHtml(entry.trafficLabel) + '</div>' +
+    '<div class="selection-meta">' + escapeHtml(entry.weaponsLabel) + '</div>' +
+  '</div>';
+}
+
+function renderIntelLaunchAlertRow(entry) {
+  const owner = entry.ownerId !== null ? getPlayer(app.state, entry.ownerId) : null;
+  const metaBits = [entry.sourceLabel, entry.directionLabel, entry.confidence];
+  return '<div class="table-like compact-table-like">' +
+    '<div class="table-cell"><strong>' + escapeHtml(owner ? owner.name : 'Unknown empire') + '</strong><div class="small-print">' + escapeHtml(metaBits.join(' - ')) + '</div></div>' +
+    '<div class="table-cell">Launch<br><strong>' + escapeHtml(entry.sizeLabel) + '</strong></div>' +
+    '<div class="table-cell">Seen<br><strong>' + escapeHtml(formatClock(entry.hour)) + '</strong></div>' +
   '</div>';
 }
 
