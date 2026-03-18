@@ -52,6 +52,12 @@ export function createNewGame(seed) {
     carriers: [],
     wormholes: [],
     terrainRegions: [],
+    intel: {
+      focusTargetId: null,
+      stars: [],
+      carriers: [],
+      players: []
+    },
     visibility: {}
   };
 
@@ -82,6 +88,7 @@ export function createNewGame(seed) {
       relations: {},
       hostilityUntil: {},
       scanSharing: {},
+      intelFocusTargetId: null,
       stats: null
     });
   }
@@ -136,6 +143,90 @@ function normalizeScanSharingMap(map) {
     normalized[String(sanitizeWholeNumber(key))] = normalizeScanSharingConfig(source[key]);
   });
   return normalized;
+}
+
+function sanitizeOptionalWholeNumber(value) {
+  return value === null || value === undefined ? null : sanitizeWholeNumber(value);
+}
+
+function normalizeIntelTechEstimates(estimates) {
+  const source = estimates && typeof estimates === "object" ? estimates : {};
+  const normalized = {};
+  TECHS.forEach((tech) => {
+    const entry = source[tech.id];
+    if (!entry || typeof entry !== "object") {
+      normalized[tech.id] = null;
+      return;
+    }
+    const low = sanitizeWholeNumber(entry.low);
+    const high = Math.max(low, sanitizeWholeNumber(entry.high));
+    const confidence = entry.confidence === "confirmed" || entry.confidence === "probable" ? entry.confidence : "rumor";
+    normalized[tech.id] = { low, high, confidence };
+  });
+  return normalized;
+}
+
+function normalizeResearchFocusEstimate(estimate) {
+  if (!estimate || !isValidTechId(estimate.techId)) {
+    return null;
+  }
+  return {
+    techId: estimate.techId,
+    confidence: estimate.confidence === "confirmed" || estimate.confidence === "probable" ? estimate.confidence : "rumor"
+  };
+}
+
+function normalizeIntelSnapshot(intel) {
+  const source = intel && typeof intel === "object" ? intel : {};
+  return {
+    focusTargetId: sanitizeOptionalWholeNumber(source.focusTargetId),
+    stars: (Array.isArray(source.stars) ? source.stars : [])
+      .filter((entry) => entry)
+      .map((entry) => ({
+        starId: sanitizeWholeNumber(entry.starId),
+        name: String(entry.name || "").trim().slice(0, 48) || "Unknown star",
+        ownerId: sanitizeOptionalWholeNumber(entry.ownerId),
+        invaderOwnerId: sanitizeOptionalWholeNumber(entry.invaderOwnerId),
+        ships: sanitizeWholeNumber(entry.ships),
+        economy: sanitizeWholeNumber(entry.economy),
+        industry: sanitizeWholeNumber(entry.industry),
+        science: sanitizeWholeNumber(entry.science),
+        naturalResources: sanitizeWholeNumber(entry.naturalResources),
+        gate: !!entry.gate,
+        terrainRegionIds: Array.isArray(entry.terrainRegionIds) ? entry.terrainRegionIds.map((regionId) => sanitizeWholeNumber(regionId)) : [],
+        lastSeenHour: sanitizeWholeNumber(entry.lastSeenHour),
+        visible: !!entry.visible
+      })),
+    carriers: (Array.isArray(source.carriers) ? source.carriers : [])
+      .filter((entry) => entry)
+      .map((entry) => ({
+        carrierId: sanitizeWholeNumber(entry.carrierId),
+        name: String(entry.name || "").trim().slice(0, 48) || "Unknown carrier",
+        ownerId: sanitizeOptionalWholeNumber(entry.ownerId),
+        ships: sanitizeWholeNumber(entry.ships),
+        dockedStarId: sanitizeOptionalWholeNumber(entry.dockedStarId),
+        transit: entry.transit ? {
+          fromStarId: sanitizeOptionalWholeNumber(entry.transit.fromStarId),
+          toStarId: sanitizeOptionalWholeNumber(entry.transit.toStarId),
+          hoursRemaining: sanitizeWholeNumber(entry.transit.hoursRemaining)
+        } : null,
+        lastSeenHour: sanitizeWholeNumber(entry.lastSeenHour),
+        visible: !!entry.visible
+      })),
+    players: (Array.isArray(source.players) ? source.players : [])
+      .filter((entry) => entry)
+      .map((entry) => ({
+        playerId: sanitizeOptionalWholeNumber(entry.playerId),
+        name: String(entry.name || "").trim().slice(0, 48) || "Unknown empire",
+        color: String(entry.color || "#ffffff").trim().slice(0, 24) || "#ffffff",
+        lastSeenHour: sanitizeWholeNumber(entry.lastSeenHour),
+        source: String(entry.source || "scan").trim().slice(0, 24) || "scan",
+        focused: !!entry.focused,
+        techEstimates: normalizeIntelTechEstimates(entry.techEstimates),
+        researchFocusEstimate: normalizeResearchFocusEstimate(entry.researchFocusEstimate)
+      }))
+      .filter((entry) => entry.playerId !== null)
+  };
 }
 
 export function getScanSharingConfig(state, ownerId, targetId) {
@@ -356,6 +447,7 @@ export function normalizeGameState(state) {
   state.allianceRequests = state.allianceRequests || [];
   state.visibility = state.visibility || {};
   state.terrainRegions = Array.isArray(state.terrainRegions) ? state.terrainRegions : [];
+  state.intel = normalizeIntelSnapshot(state.intel);
   state.players = state.players || [];
   state.stars = state.stars || [];
   state.carriers = state.carriers || [];
@@ -376,6 +468,7 @@ export function normalizeGameState(state) {
     player.hostilityUntil = player.hostilityUntil || {};
     player.scanSharing = normalizeScanSharingMap(player.scanSharing);
     player.terrainDiscoveries = Array.isArray(player.terrainDiscoveries) ? player.terrainDiscoveries.map((regionId) => sanitizeWholeNumber(regionId)) : [];
+    player.intelFocusTargetId = sanitizeOptionalWholeNumber(player.intelFocusTargetId);
   });
 
   state.mailThreads = state.mailThreads

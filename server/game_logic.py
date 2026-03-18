@@ -482,6 +482,43 @@ def trust_between(state, first_id, second_id):
         return default_trust_value(first_id, second_id)
 
 
+def normalize_player_intel_memory(memory):
+    normalized = {'stars': {}, 'carriers': {}, 'players': {}}
+    if not isinstance(memory, dict):
+        return normalized
+    for key in ('stars', 'carriers', 'players'):
+        source = memory.get(key) or {}
+        if not isinstance(source, dict):
+            continue
+        bucket = {}
+        for raw_id, value in source.items():
+            normalized_id = sanitize_whole_number(raw_id)
+            if value is None:
+                continue
+            bucket[str(normalized_id)] = value
+        normalized[key] = bucket
+    return normalized
+
+
+def sanitize_intel_focus_target(value, player_id, total_players):
+    if value is None or value == '':
+        return None
+    try:
+        normalized = int(value)
+    except (TypeError, ValueError):
+        return None
+    if normalized < 0 or normalized >= total_players or normalized == player_id:
+        return None
+    return normalized
+
+
+def intel_focus_target_id_for_player(state, player_id):
+    player = get_player(state, player_id)
+    if not player:
+        return None
+    return sanitize_intel_focus_target(player.get('intelFocusTargetId'), player_id, len(state.get('players') or []))
+
+
 def normalize_runtime_state(state):
     players = state.get('players') or []
     total_players = len(players)
@@ -513,6 +550,8 @@ def normalize_runtime_state(state):
         player['relations'] = normalized_relations
         player['trust'] = normalized_trust
         player['hostilityUntil'] = normalized_hostility
+        player['intelFocusTargetId'] = sanitize_intel_focus_target(player.get('intelFocusTargetId'), player_id, total_players)
+        player['intelMemory'] = normalize_player_intel_memory(player.get('intelMemory'))
     return state
 
 
@@ -637,6 +676,133 @@ def discover_terrain_region_ids_for_player(state, player_id, visibility_data=Non
 
     player['terrainDiscoveries'] = sorted(discovered)
     return set(discovered)
+
+
+def intel_memory_for_player(state, player_id):
+    player = get_player(state, player_id)
+    if not player:
+        return {'stars': {}, 'carriers': {}, 'players': {}}
+    player['intelMemory'] = normalize_player_intel_memory(player.get('intelMemory'))
+    return player['intelMemory']
+
+
+def remember_player_contact(state, memory, seen_player_id, source='scan'):
+    if seen_player_id is None:
+        return
+    seen_player = get_player(state, seen_player_id)
+    if not seen_player:
+        return
+    memory['players'][str(seen_player_id)] = {
+        'playerId': seen_player_id,
+        'name': seen_player.get('name') or ('Empire ' + str(seen_player_id + 1)),
+        'color': seen_player.get('color') or '#ffffff',
+        'lastSeenHour': state['clockHours'],
+        'source': source,
+    }
+
+
+def build_tech_estimates_for_player(state, viewer_id, target_id):
+    target = get_player(state, target_id)
+    if not target:
+        return {}, None, False
+    allied = viewer_id == target_id or relation_between(state, viewer_id, target_id) == 'alliance'
+    focused = intel_focus_target_id_for_player(state, viewer_id) == target_id
+    confidence = 'confirmed' if allied else 'probable' if focused else 'rumor'
+    estimates = {}
+    for tech_id in enabled_tech_ids_for_settings(settings_for_state(state)):
+        actual = sanitize_whole_number((target.get('tech') or {}).get(tech_id, 0))
+        if confidence == 'confirmed':
+            low = actual
+            high = actual
+        elif confidence == 'probable':
+            low = max(0, actual - 1)
+            high = max(low, actual)
+        else:
+            low = max(0, actual - 2)
+            high = max(low, actual + 1)
+        estimates[tech_id] = {
+            'low': low,
+            'high': high,
+            'confidence': confidence,
+        }
+    research_focus = None
+    if target.get('researchFocus') and (allied or focused):
+        research_focus = {
+            'techId': target['researchFocus'],
+            'confidence': 'confirmed' if allied else 'probable',
+        }
+    return estimates, research_focus, focused
+
+
+def update_intel_memory_for_player(state, player_id, visibility_data=None):
+    memory = intel_memory_for_player(state, player_id)
+    dark_active = is_dark_galaxy_active(state)
+    data = visibility_data or (compute_visibility_data(state, player_id) if dark_active else None)
+    if dark_active:
+        visible_star_ids = {int(star_id) for star_id, is_visible in data['visible'].items() if is_visible}
+        visible_carriers = [
+            carrier for carrier in state['carriers']
+            if is_carrier_visible_to_player(state, carrier, player_id, data)
+        ]
+    else:
+        visible_star_ids = {star['id'] for star in state['stars']}
+        visible_carriers = list(state['carriers'])
+
+    for star in state['stars']:
+        if star['id'] not in visible_star_ids:
+            continue
+        memory['stars'][str(star['id'])] = {
+            'starId': star['id'],
+            'name': star['name'],
+            'ownerId': star.get('ownerId'),
+            'invaderOwnerId': star.get('invaderOwnerId'),
+            'ships': sanitize_whole_number(star.get('ships')),
+            'economy': sanitize_whole_number(star.get('economy')),
+            'industry': sanitize_whole_number(star.get('industry')),
+            'science': sanitize_whole_number(star.get('science')),
+            'naturalResources': sanitize_whole_number(star.get('naturalResources')),
+            'gate': bool(star.get('gate')),
+            'terrainRegionIds': [sanitize_whole_number(region_id) for region_id in (star.get('terrainRegionIds') or [])],
+            'lastSeenHour': state['clockHours'],
+        }
+        remember_player_contact(state, memory, star.get('ownerId'), 'star')
+        remember_player_contact(state, memory, star.get('invaderOwnerId'), 'battle')
+
+    visible_carrier_ids = set()
+    for carrier in visible_carriers:
+        visible_carrier_ids.add(carrier['id'])
+        transit = carrier.get('transit') or None
+        memory['carriers'][str(carrier['id'])] = {
+            'carrierId': carrier['id'],
+            'name': carrier.get('name') or ('Carrier ' + str(carrier['id'])),
+            'ownerId': carrier.get('ownerId'),
+            'ships': sanitize_whole_number(carrier.get('ships')),
+            'dockedStarId': carrier.get('dockedStarId'),
+            'transit': {
+                'fromStarId': transit.get('fromStarId'),
+                'toStarId': transit.get('toStarId'),
+                'hoursRemaining': sanitize_whole_number(transit.get('hoursRemaining')),
+            } if transit else None,
+            'lastSeenHour': state['clockHours'],
+        }
+        remember_player_contact(state, memory, carrier.get('ownerId'), 'carrier')
+
+    focus_target_id = intel_focus_target_id_for_player(state, player_id)
+    for raw_player_id, entry in list((memory.get('players') or {}).items()):
+        seen_player_id = sanitize_whole_number(raw_player_id)
+        estimates, research_focus, focused = build_tech_estimates_for_player(state, player_id, seen_player_id)
+        if not estimates and research_focus is None and not focused:
+            continue
+        entry['focused'] = focused
+        entry['techEstimates'] = estimates
+        entry['researchFocusEstimate'] = research_focus
+
+    return {
+        'visibleStarIds': visible_star_ids,
+        'visibleCarrierIds': visible_carrier_ids,
+        'focusTargetId': focus_target_id,
+        'memory': memory,
+    }
 
 
 def is_carrier_visible_to_player(state, carrier, player_id, visibility_data=None):
@@ -1088,6 +1254,26 @@ def human_set_relation(state, actor_id, target_id, relation):
         adjust_trust(state, actor_id, target_id, -0.05)
         raise CommandError(target_player['name'] + ' refused the proposal.')
     set_symmetric_relation(state, actor_id, target_id, relation)
+
+
+def set_intel_focus(state, actor_id, target_id):
+    actor = get_player(state, actor_id)
+    if not actor:
+        raise CommandError('Unknown empire.')
+    normalized = sanitize_intel_focus_target(target_id, actor_id, len(state.get('players') or []))
+    if normalized is None:
+        raise CommandError('Choose another empire for intelligence focus.')
+    target = get_player(state, normalized)
+    if not target or target.get('defeated'):
+        raise CommandError('That empire cannot be tracked right now.')
+    actor['intelFocusTargetId'] = normalized
+
+
+def clear_intel_focus(state, actor_id):
+    actor = get_player(state, actor_id)
+    if not actor:
+        raise CommandError('Unknown empire.')
+    actor['intelFocusTargetId'] = None
 
 
 def request_alliance(state, actor_id, target_id):
@@ -1773,6 +1959,12 @@ def apply_command(state, actor_id, command, payload=None):
         return
     if command == 'set_relation':
         human_set_relation(state, actor_id, int(payload['targetId']), payload['relation'])
+        return
+    if command == 'set_intel_focus':
+        set_intel_focus(state, actor_id, int(payload['targetId']))
+        return
+    if command == 'clear_intel_focus':
+        clear_intel_focus(state, actor_id)
         return
     if command == 'request_alliance':
         request_alliance(state, actor_id, int(payload['targetId']))

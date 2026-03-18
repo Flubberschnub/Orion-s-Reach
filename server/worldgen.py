@@ -133,6 +133,12 @@ def create_player_record(index, settings):
         'hostilityUntil': {},
         'scanSharing': {},
         'terrainDiscoveries': [],
+        'intelFocusTargetId': None,
+        'intelMemory': {
+            'stars': {},
+            'carriers': {},
+            'players': {},
+        },
         'stats': None,
         'homeStarId': None,
     }

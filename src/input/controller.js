@@ -307,6 +307,16 @@ async function handleActionClick(event) {
     await sendMultiplayerCommand('clear_research_queue', { tech: button.dataset.tech });
   } else if (action === 'set-diplomacy-subtab') {
     app.ui.diplomacySubtab = button.dataset.tab || 'relations';
+  } else if (action === 'set-intel-focus') {
+    if (!requireMultiplayerSession()) {
+      return;
+    }
+    await sendMultiplayerCommand('set_intel_focus', { targetId: Number(button.dataset.id) });
+  } else if (action === 'clear-intel-focus') {
+    if (!requireMultiplayerSession()) {
+      return;
+    }
+    await sendMultiplayerCommand('clear_intel_focus');
   } else if (action === 'set-relation') {
     if (!requireMultiplayerSession()) {
       return;
